@@ -1,0 +1,100 @@
+# Spike: can a phone build Starling's native mods itself? Builds the test APKs (Termux's rustc, lld and clang inside)
+# and a replayable build of Armor HUD against the mod API (sdk_build.py, sdk_pack.py). Nothing here is shipped.
+name: spike-ondevice-compile
+on:
+  push:
+    branches: [spike-ondevice-compile]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: spike-ondevice-compile
+env:
+  NDK_VERSION: 28.2.13676358
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sudo apt-get install -y -qq patchelf > /dev/null
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" "build-tools;35.0.0" "platforms;android-35" > /dev/null
+      - name: Termux packages
+        run: bash scripts/termux.sh
+      - name: APKs and data
+        run: NDK=$ANDROID_HOME/ndk/$NDK_VERSION bash scripts/apk.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apks
+          compression-level: 0
+          path: |
+            out/*.apk
+            out/data.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-report
+          path: |
+            out/*.txt
+            out/*.tsv
+
+  sdk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: starling
+          path: game
+          persist-credentials: false
+      - name: Room
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost; df -h /
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-linux-android
+          components: rust-src
+      - name: cargo-ndk and the NDK
+        run: |
+          cargo install cargo-ndk --version 3.5.4 --locked
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+      - name: Armor HUD's package
+        run: |
+          git clone -q --depth 1 https://github.com/arismoko/sunrise-ports sp
+          (cd sp/armorhud && git -C .. log -1 --format='sunrise-ports %H' && zip -q -r -X "$GITHUB_WORKSPACE/armorhud.smod" . -x '.sunrise/*' 'target/*' '.git*')
+      - name: Build the mod and the API closure (no game)
+        run: |
+          export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION
+          chmod +x scripts/rustc_log.py
+          start=$(date +%s)
+          python3 scripts/sdk_build.py game armorhud.smod "$PWD/sdkout/mods" fast 2>&1 | tail -60
+          echo "build: $(( $(date +%s) - start )) s"
+          ls -la sdkout sdkout/mods
+      - name: Pack
+        run: |
+          python3 scripts/sdk_pack.py sdkout/rustc-calls.jsonl armorhud \
+            "$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/26" sdk
+          rustc -vV | tee sdk/ci-rustc.txt
+          git -C game log -1 --format='%H %s' | tee sdk/game-commit.txt
+          tar czf sdk.tar.gz sdk
+          ls -la sdk.tar.gz; du -sh sdk sdk/root
+          head -c 3000 sdk/replay-naive.tmpl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk
+          compression-level: 0
+          path: sdk.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-report
+          path: |
+            sdk/sizes.txt
+            sdk/plan.json
+            sdk/ci-rustc.txt
+            sdk/game-commit.txt
+            sdkout/rustc-calls.jsonl

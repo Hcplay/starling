@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.juanluci.compilerspike">
+    <application android:label="Compiler Spike" android:extractNativeLibs="true" android:allowBackup="false" />
+    <instrumentation android:name="io.github.juanluci.compilerspike.Run"
+        android:targetPackage="io.github.juanluci.compilerspike" android:label="spike" />
+</manifest>
