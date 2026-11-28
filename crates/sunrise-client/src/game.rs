@@ -13909,6 +13909,7 @@ impl Game<'_> {
                     self.mapped_mouse_event(button, &input, pressed)?;
                 }
                 WindowEvent::RedrawRequested => {
+                    perf::frame_gap_end();
                     let flight_spans = self
                         .flight
                         .as_ref()
@@ -13988,7 +13989,7 @@ impl Game<'_> {
                     // A mod's `framerate_limit` of 0 skips this frame's render.
                     let limit = self.framerate_limit();
                     let rendered = limit != 0 && self.render_and_flip(elapsed)?;
-                    self.native_frame_end()?;
+                    sunrise_client::spans::time("native_frame_end", || self.native_frame_end())?;
                     // Drain once for both the raw flight and the slow-frame/capture route.
                     let frame_spans = if sunrise_client::spans::recording_here() {
                         sunrise_client::spans::take_raw()
@@ -14000,6 +14001,7 @@ impl Game<'_> {
                         sunrise_client::spans::FrameRecording::block_entity_work,
                     );
                     drop(flight_spans);
+                    let books = sunrise_client::spans::guard("frame_books");
                     let mut own_work = None;
                     let mut diagnostic_sample = None;
                     // Starling: the frame for the performance test's averages (perf_lab.rs).
@@ -14117,7 +14119,10 @@ impl Game<'_> {
                         self.stats_frame(frame, cpu, gpu);
                     }
                     self.perf_lab_frame(lab_sample);
-                    self.limit_frame(limit);
+                    drop(books);
+                    sunrise_client::spans::time("limit_frame", || self.limit_frame(limit));
+                    let _tail = sunrise_client::spans::guard("frame_tail");
+                    perf::frame_gap_start();
                     let paused = self.pauses_game();
                     if paused != self.pause {
                         let mut cancel = false;

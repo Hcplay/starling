@@ -16,6 +16,25 @@ pub(super) const HELP: &[&str] = &[
     "overlay off|stats              the Stats overlay (everything perf reports)",
 ];
 
+thread_local! {
+    /// When the last frame's work ended (perf-spans branch): the `frame_gap` span runs from
+    /// there to the next frame's start, winit's poll, the input and `idle` in it.
+    static GAP: std::cell::Cell<Option<(Instant, Option<Duration>)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn frame_gap_start() {
+    GAP.with(|g| g.set(sunrise_client::spans::SpanTotal::start()));
+}
+
+pub(super) fn frame_gap_end() {
+    if let Some(sample) = GAP.with(std::cell::Cell::take) {
+        let mut total = sunrise_client::spans::SpanTotal::default();
+        total.add(Some(sample));
+        total.record("frame_gap");
+    }
+}
+
 /// How often the GPU allocator's report is taken: it walks every allocation.
 const GPU_MEMORY_EVERY: Duration = Duration::from_secs(1);
 
