@@ -83,7 +83,7 @@ jobs:
           git -C game log -1 --format='%H %s' | tee sdk/game-commit.txt
           tar czf sdk.tar.gz sdk
           ls -la sdk.tar.gz; du -sh sdk sdk/root
-          head -c 3000 sdk/replay-naive.tmpl
+          head -c 3000 sdk/replay-mod.tmpl
       - uses: actions/upload-artifact@v4
         with:
           name: sdk
