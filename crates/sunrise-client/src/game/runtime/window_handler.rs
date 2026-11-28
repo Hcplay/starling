@@ -348,6 +348,7 @@ impl Game<'_> {
     /// winit's `about_to_wait`: what happens between frames (stop requests, the closing
     /// save, world entry, the control socket, pads), then the next frame.
     pub(super) fn idle(&mut self, event_loop: &dyn EventLoopCtl) {
+        let _idle = sunrise_client::spans::guard("idle");
         self.fire_dropped_files();
         let quit_requested = match self.client_quit.get() {
             ClientQuit::Running => sunrise_threads::stop_requests() > 0,
@@ -410,9 +411,11 @@ impl Game<'_> {
         }
         // The mouse and the keyboard as Android's input hook saw them (game/input_mode.rs).
         #[cfg(target_os = "android")]
-        self.android_input_frame(event_loop);
-        self.touch_frame(event_loop);
-        self.poll_imports();
+        sunrise_client::spans::time("idle_android_input", || {
+            self.android_input_frame(event_loop)
+        });
+        sunrise_client::spans::time("idle_touch", || self.touch_frame(event_loop));
+        sunrise_client::spans::time("idle_imports", || self.poll_imports());
         if let Some(folder) = &self.content_record
             && world_content::record(folder, &world_content::running())
         {
@@ -420,14 +423,15 @@ impl Game<'_> {
         }
         #[cfg(target_os = "android")]
         {
+            let _offers = sunrise_client::spans::guard("idle_offers");
             self.poll_files_offer();
             self.poll_update_offer();
             self.poll_native_builds();
             self.poll_catalog();
         }
         sunrise_client::spans::time("pads", || self.poll_pads(event_loop));
-        self.settle_after_run(event_loop);
-        self.pause_if_inactive();
+        sunrise_client::spans::time("idle_settle", || self.settle_after_run(event_loop));
+        sunrise_client::spans::time("idle_pause", || self.pause_if_inactive());
         if let Some(limit) = self.options.time_limit()
             && self.started.elapsed() > limit
         {
