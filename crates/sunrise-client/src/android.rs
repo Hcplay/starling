@@ -1479,6 +1479,24 @@ thread_local! {
     static HINT_STATE: std::cell::RefCell<HintState> = std::cell::RefCell::default();
 }
 
+/// perf-spans: `STARLING_ADPF=off` makes no hint session; `STARLING_ADPF_TARGET_US=<n>` is the
+/// target with no frame cap (else a 120 Hz frame's).
+fn adpf_switch() -> (bool, Option<i64>) {
+    static SWITCH: OnceLock<(bool, Option<i64>)> = OnceLock::new();
+    *SWITCH.get_or_init(|| {
+        let on = std::env::var("STARLING_ADPF").as_deref() != Ok("off");
+        let target = std::env::var("STARLING_ADPF_TARGET_US")
+            .ok()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|&us| us > 0);
+        log::info!(
+            "Starling: ADPF {} (uncapped target {target:?} us)",
+            if on { "on" } else { "off" }
+        );
+        (on, target)
+    })
+}
+
 /// Tell Android about a frame the render thread finished: its CPU time against the time the
 /// frame cap allows (ADPF), so the scheduler raises the clock or moves the thread to a bigger
 /// core when a tick makes a frame late, rather than following a load average; and the frame
@@ -1488,9 +1506,13 @@ thread_local! {
 pub fn frame_hint(cpu: std::time::Duration, fps_limit: i32) {
     let hints = frame_hints();
     let cap = (fps_limit < 260).then(|| fps_limit.clamp(10, 240));
-    let target_ns = 1_000_000_000 / i64::from(cap.unwrap_or(120));
+    let target_ns = match (cap, adpf_switch().1) {
+        (None, Some(us)) => us * 1000,
+        _ => 1_000_000_000 / i64::from(cap.unwrap_or(120)),
+    };
     HINT_STATE.with_borrow_mut(|state| {
         if !state.session_attempted
+            && adpf_switch().0
             && hints.manager != 0
             && let Some(create) = hints.create
         {
