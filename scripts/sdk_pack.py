@@ -170,7 +170,7 @@ def command(u, mode):
         args.append(remap(x))
         i += 1
     env = {k: remap(v) for k, v in u["call"]["env"].items()
-           if not k.startswith(("RUSTC_WRAPPER", "ANDROID_", "CARGO_HOME", "RUSTUP", "PATH", "CARGO_TARGET_", "CC_", "AR_",
+           if not k.startswith(("RUSTC_WRAPPER", "LD_LIBRARY_PATH", "ANDROID_", "CARGO_HOME", "RUSTUP", "PATH", "CARGO_TARGET_", "CC_", "AR_",
                                 "CXX_", "CFLAGS", "CXXFLAGS", "BINDGEN", "_CARGO_NDK", "CARGO_NDK", "CLANG_PATH",
                                 "CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"))}
     cwd = remap(u["call"]["cwd"])

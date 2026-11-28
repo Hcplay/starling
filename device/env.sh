@@ -10,4 +10,5 @@ export LD_LIBRARY_PATH=${LIBS:-$TOOLS}
 export RUSTC=$BIN/rustc SYSROOT=$S/sysroot
 export LINK="-C linker=$BIN/clang -C link-arg=--target=aarch64-linux-android26 -C link-arg=--sysroot=$S/ndk -C link-arg=-B$BIN -C link-arg=-fuse-ld=lld -C link-arg=-resource-dir=$S/res -C link-arg=-L$S/ndk/unwind"
 measure() { /system/bin/toybox time -v "$@"; }
+echo "[env] cpuset=$(cat /proc/self/cpuset) cpus=$(grep Cpus_allowed_list /proc/self/status | cut -f2)"
 echo "[env] tools=$TOOLS libs=$LD_LIBRARY_PATH mem: $(grep -E 'MemAvailable' /proc/meminfo)"

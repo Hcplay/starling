@@ -4,7 +4,11 @@
 export SDK=$S/sdk
 mode=${1:-full}
 echo "== SDK $(du -sh "$SDK" | cut -f1) mode=$mode"
-for t in naive full; do sed "s#@SDK@#$SDK#g" "$SDK/replay-$t.tmpl" > "$S/replay-$t.sh"; done
+# Cargo's LD_LIBRARY_PATH (the CI's target folders) would hide the compiler's own libraries: dropped here.
+for t in naive full; do
+  sed -e "s#@SDK@#$SDK#g" -e "s# 'LD_LIBRARY_PATH=[^']*'##g" -e "s# LD_LIBRARY_PATH=[^ ]*##g" "$SDK/replay-$t.tmpl" > "$S/replay-$t.sh"
+done
+[ -n "${FORCE_VERSION:-}" ] && export RUSTC_FORCE_RUSTC_VERSION="$FORCE_VERSION" && echo "[env] RUSTC_FORCE_RUSTC_VERSION=$FORCE_VERSION"
 if [ "$mode" = full ]; then
   sed "s#@SDK@#$SDK#g" "$SDK/ci-outputs.txt" | while read -r f; do [ -n "$f" ] && rm -f "$f"; done
 fi
