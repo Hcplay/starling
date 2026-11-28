@@ -253,7 +253,7 @@ impl Renderer {
             if first_frame {
                 startup_step(format_args!("presenting the first frame"));
             }
-            self.queue.present(surface_frame);
+            crate::spans::time("r_present", || self.queue.present(surface_frame));
             if self.hdr.is_some()
                 && let Some(marker) = self.hdr_marker.take()
             {
