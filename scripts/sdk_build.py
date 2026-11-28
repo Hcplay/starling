@@ -30,6 +30,7 @@ def only_mods(profile, ndk, sdkdir, abi=build_apk.ABI, packages=(), **kwargs):
 
 
 build_apk.build_library = only_mods
+out.parent.mkdir(parents=True, exist_ok=True)
 log = out.parent / "rustc-calls.jsonl"
 log.unlink(missing_ok=True)
 base = out.parent / "base-env.json"

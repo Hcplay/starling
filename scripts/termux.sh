@@ -16,6 +16,7 @@ for p in $PKGS; do
   printf '%s\t%s\t%s\n' "$p" "$(stat -c %s "$DL/$b")" "$b" >> "$OUT/downloads.tsv"
 done
 P=$ROOT/data/data/com.termux/files/usr
+set +o pipefail  # the report below cuts long listings with head
 echo "== downloads"; cat "$OUT/downloads.tsv"
 echo "== bin"; ls -la "$P/bin" | grep -E " (rust|cargo|lld|ld\.|clang|llvm-ar)" || true
 echo "== biggest files"; find "$P" -type f -printf '%s %p\n' | sort -n | tail -40 | awk '{printf "%8.1f MB %s\n", $1/1e6, $2}'

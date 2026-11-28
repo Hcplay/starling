@@ -49,7 +49,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: starling
+          ref: d0c8db7da9701e3b45f61b597bb1c8b12602a467  # sync-sunrise-1 on 2026-11-28
           path: game
           persist-credentials: false
       - name: Room

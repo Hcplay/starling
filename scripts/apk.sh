@@ -19,7 +19,10 @@ python3 scripts/needed.py "$JNI" "$P/lib" "$P/lib/rustlib/aarch64-linux-android/
 
 D=$W/data/spike
 mkdir -p "$D/sysroot/lib" "$D/res" "$D/ndk/usr/lib/aarch64-linux-android" "$D/ndk/unwind"
-cp -a "$P/lib/rustlib" "$D/sysroot/lib/"
+mkdir -p "$D/sysroot/lib/rustlib"
+# Only the phone's own target (Termux ships four), and without rustc's driver, which is in the APK.
+cp -a "$P/lib/rustlib/aarch64-linux-android" "$P/lib/rustlib/etc" "$D/sysroot/lib/rustlib/"
+rm -f "$D"/sysroot/lib/rustlib/aarch64-linux-android/lib/librustc_driver-*.so
 cp -a "$P"/lib/clang/*/lib "$D/res/"
 NDKS=$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot
 cp -a "$NDKS/usr/lib/aarch64-linux-android/26" "$D/ndk/usr/lib/aarch64-linux-android/"
