@@ -90,6 +90,7 @@ jobs:
           compression-level: 0
           path: sdk.tar.gz
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: sdk-report
           path: |

@@ -32,7 +32,8 @@ for line in log.read_text(encoding="utf-8").splitlines():
     call = json.loads(line)
     a = call["args"]
     name = a[a.index("--crate-name") + 1]
-    if name == "build_script_build" or "--print" in a or "-vV" in a:
+    if (name in ("build_script_build", "___") or "--out-dir" not in a
+            or any(x == "--print" or x.startswith("--print=") or x == "-vV" for x in a)):
         continue
     types = [a[i + 1] for i, x in enumerate(a) if x == "--crate-type"]
     opt = lambda key: next((a[i + 1] for i, x in enumerate(a) if x == key), None)
