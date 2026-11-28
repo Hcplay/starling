@@ -98,17 +98,32 @@ def mirror(path, ignore=None):
         shutil.copy2(path, target)
     return 1
 
-skip_dirs = shutil.ignore_patterns("target", ".git", "tests", "benches", "examples", "*.png", "*.ogg", "*.jar")
-sources = set()
+def dep_info(u):
+    """The files rustc read for a unit, from its dep-info (`<out-dir>/<name><extra>.d`): sources and every
+    include_str!/include_bytes! file. Exact, unlike copying the crate's folder."""
+    d = Path(u["out_dir"]) / f"{u['name']}{u['extra']}.d"
+    if not d.is_file():
+        print(f"warning: no dep-info for {u['name']} at {d}")
+        return []
+    files = set()
+    for line in d.read_text(encoding="utf-8").splitlines():
+        if ":" not in line or line.startswith("#"):
+            continue
+        target, _, rest = line.partition(": ")
+        for path in re.split(r"(?<!\\) ", rest.strip()):
+            path = path.replace("\\ ", " ")
+            if path.startswith("/"):
+                files.add(path)
+    return sorted(files)
+
+read = set()
 for u in order + [mod]:
-    env = u["call"]["env"]
-    manifest = env.get("CARGO_MANIFEST_DIR")
-    if manifest:
-        sources.add(manifest)
-    if env.get("OUT_DIR"):
-        mirror(env["OUT_DIR"])
-for s in sorted(sources):
-    mirror(s, ignore=skip_dirs if "/registry/src/" not in s else shutil.ignore_patterns("target", ".git"))
+    read.update(dep_info(u))
+    if u["call"]["env"].get("OUT_DIR"):
+        mirror(u["call"]["env"]["OUT_DIR"])
+for f in sorted(read):
+    mirror(f)
+print(f"sources and included files: {len(read)}")
 ci_outputs = []
 for u in units:
     for p in u["outputs"]:
