@@ -6,7 +6,12 @@ export SDK=$S/sdk
 mode=${1:-sdk}
 echo "== SDK $(du -sh "$SDK" | cut -f1) mode=$mode"
 # Cargo's LD_LIBRARY_PATH (the CI's target folders) would hide the compiler's own libraries: dropped here.
-sed -e "s#@SDK@#$SDK#g" -e "s# 'LD_LIBRARY_PATH=[^']*'##g" -e "s# LD_LIBRARY_PATH=[^ ]*##g" "$SDK/replay-$mode.tmpl" > "$S/replay-$mode.sh"
+# /proc/uptime is closed to apps: mksh's EPOCHREALTIME instead.
+sed -e "s#@SDK@#$SDK#g" -e "s# 'LD_LIBRARY_PATH=[^']*'##g" -e "s# LD_LIBRARY_PATH=[^ ]*##g"     -e 's#$(cut -d" " -f1 /proc/uptime)#$EPOCHREALTIME#g' "$SDK/replay-$mode.tmpl" > "$S/replay-$mode.sh"
+# Build scripts wrote the CI's absolute paths into the Rust they generated (#[path], include!): moved to the bundle.
+find "$SDK/root" -path '*/build/*/out/*' -name '*.rs' -exec grep -l '"/home/runner/' {} + 2>/dev/null | while read -r f; do
+  sed -i "s#\"/home/runner/#\"$SDK/root/home/runner/#g" "$f"
+done
 # The bundle has no CI outputs, so the output folders (and the -L ones) do not exist yet.
 grep -o -e '--out-dir [^ ]*' -e 'dependency=[^ ]*' "$S/replay-$mode.sh" | sed -e 's/^--out-dir //' -e 's/^dependency=//' | sort -u | while read -r d; do mkdir -p "$d"; done
 [ -n "${FORCE_VERSION:-}" ] && export RUSTC_FORCE_RUSTC_VERSION="$FORCE_VERSION" && echo "[env] RUSTC_FORCE_RUSTC_VERSION=$FORCE_VERSION"
