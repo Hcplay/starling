@@ -80,8 +80,8 @@ impl Queue {
             .name("Render submit".into())
             .spawn(move || {
                 for job in job_rx {
-                    let commands = job.encoder.finish();
-                    let submission = queue.submit([commands]);
+                    let commands = crate::spans::time("st_finish", || job.encoder.finish());
+                    let submission = crate::spans::time("st_submit", || queue.submit([commands]));
                     let lost = || {
                         job.lost
                             .as_ref()
@@ -97,7 +97,7 @@ impl Queue {
                     if let Some(surface) = job.surface
                         && !lost()
                     {
-                        queue.present(surface);
+                        crate::spans::time("st_present", || queue.present(surface));
                     }
                     if done_tx.send(submission).is_err() {
                         break;
@@ -152,9 +152,7 @@ impl Queue {
         if let Some(l) = landing.as_mut() {
             let started = Instant::now();
             // A thread that died (a wgpu panic on it) panics here, as it would have in place.
-            let submission = l
-                .done
-                .recv()
+            let submission = crate::spans::time("submit_wait", || l.done.recv())
                 .expect("Sunrise renderer: the submit thread stopped");
             l.landed = Some(submission);
             let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
