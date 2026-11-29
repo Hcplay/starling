@@ -80,6 +80,11 @@ impl Renderer {
             .flatten();
         // The present thread failed: this frame acquires as without frame generation.
         let fg = fg_frames.is_some();
+        // Starling: the submit thread's present of the last frame returns first (the queue's uses
+        // this frame only waited for its submission).
+        if !fg {
+            self.queue.wait();
+        }
         let acquired = if fg {
             None
         } else {

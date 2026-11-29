@@ -19,7 +19,9 @@ pub fn wanted() -> bool {
     match std::env::var("SUNRISE_SUBMIT_THREAD").as_deref() {
         Ok("0") => false,
         Ok("1") => true,
-        _ => cfg!(target_os = "linux"),
+        // Starling: and on Android, where the present waits for the GPU (1.2 ms of a 3.3 ms frame on
+        // an Adreno 740, 29/11): the window's thread prepares the next frame meanwhile.
+        _ => cfg!(any(target_os = "linux", target_os = "android")),
     }
 }
 
@@ -45,6 +47,8 @@ struct Thread {
 struct Landing {
     done: mpsc::Receiver<wgpu::SubmissionIndex>,
     landed: Option<wgpu::SubmissionIndex>,
+    /// Starling: one message a frame once its present returned (or there was none).
+    shown: mpsc::Receiver<()>,
 }
 
 /// The device's queue, with frames submitted on the submit thread when it runs.
@@ -53,6 +57,8 @@ pub struct Queue {
     thread: Option<Thread>,
     /// A frame went to the submit thread and has not been waited for.
     pending: AtomicBool,
+    /// Starling: its present has not been waited for ([`wait`](Self::wait)).
+    presenting: AtomicBool,
     landing: Mutex<Option<Landing>>,
     /// Nanoseconds the window's thread waited for the submit thread since the last
     /// [`take_waited`](Self::take_waited): the GPU or the display holding a frame back, not work.
@@ -66,6 +72,7 @@ impl Queue {
             queue,
             thread: None,
             pending: AtomicBool::new(false),
+            presenting: AtomicBool::new(false),
             landing: Mutex::new(None),
             waited: AtomicU64::new(0),
         };
@@ -74,6 +81,7 @@ impl Queue {
         }
         let (jobs, job_rx) = mpsc::channel::<Job>();
         let (done_tx, done) = mpsc::channel();
+        let (shown_tx, shown) = mpsc::channel();
         let queue = this.queue.clone();
         let spawned = std::thread::Builder::new()
             .name("Render submit".into())
@@ -91,14 +99,19 @@ impl Queue {
                     {
                         after();
                     }
-                    // A readback can find the loss too. Drop the unpresented texture before
-                    // telling the render thread this submission has landed.
+                    // Starling: the submission landed, so the window's thread may use the queue
+                    // again (its writes and submissions keep their order) while the present
+                    // below waits for the GPU; its next acquire waits for `shown`.
+                    if done_tx.send(submission).is_err() {
+                        break;
+                    }
+                    // A readback can find the loss too: the unpresented texture is dropped.
                     if let Some(surface) = job.surface
                         && !lost()
                     {
                         queue.present(surface);
                     }
-                    if done_tx.send(submission).is_err() {
+                    if shown_tx.send(()).is_err() {
                         break;
                     }
                 }
@@ -109,7 +122,11 @@ impl Queue {
                     jobs: Some(jobs),
                     handle: Some(handle),
                 });
-                *this.lock() = Some(Landing { done, landed: None });
+                *this.lock() = Some(Landing {
+                    done,
+                    landed: None,
+                    shown,
+                });
             }
             Err(e) => log::warn!("Sunrise renderer: no submit thread ({e}); submitting in place"),
         }
@@ -134,13 +151,36 @@ impl Queue {
         match jobs.send(job) {
             Ok(()) => {
                 self.pending.store(true, Ordering::Release);
+                self.presenting.store(true, Ordering::Release);
                 Ok(())
             }
             Err(mpsc::SendError(job)) => Err(Box::new(job)),
         }
     }
-    /// Wait until the frame on the submit thread is submitted and presented.
+    /// Wait until the frame on the submit thread is submitted and presented: before the next
+    /// acquire, a surface's configure, and a new frame for the thread.
     pub fn wait(&self) {
+        self.wait_submitted();
+        if !self.presenting.load(Ordering::Acquire) {
+            return;
+        }
+        let landing = self.lock();
+        if !self.presenting.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(l) = landing.as_ref() {
+            let started = Instant::now();
+            l.shown
+                .recv()
+                .expect("Sunrise renderer: the submit thread stopped");
+            let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            self.waited.fetch_add(nanos, Ordering::Relaxed);
+        }
+        self.presenting.store(false, Ordering::Release);
+    }
+    /// Starling: wait until the frame on the submit thread is submitted, not presented: what any
+    /// use of the queue needs (its order), while the present may still wait for the GPU.
+    fn wait_submitted(&self) {
         if !self.pending.load(Ordering::Acquire) {
             return;
         }
@@ -170,7 +210,7 @@ impl Queue {
     /// The submission of the frame [`submit_later`](Self::submit_later) took, once it is
     /// made; `None` if it was taken already.
     pub fn landed(&self) -> Option<wgpu::SubmissionIndex> {
-        self.wait();
+        self.wait_submitted();
         self.lock().as_mut().and_then(|l| l.landed.take())
     }
 }
@@ -178,7 +218,7 @@ impl Queue {
 impl Deref for Queue {
     type Target = wgpu::Queue;
     fn deref(&self) -> &wgpu::Queue {
-        self.wait();
+        self.wait_submitted();
         &self.queue
     }
 }
