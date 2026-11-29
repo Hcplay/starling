@@ -83,7 +83,7 @@ impl Renderer {
         // Starling: the submit thread's present of the last frame returns first (the queue's uses
         // this frame only waited for its submission).
         if !fg {
-            self.queue.wait();
+            crate::spans::time("r_present_wait", || self.queue.wait());
         }
         let acquired = if fg {
             None
