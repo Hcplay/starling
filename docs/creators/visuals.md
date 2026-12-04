@@ -65,8 +65,15 @@ cheap one. Starling's **Auto** profile chooses among them for the phone:
 - It caps `shadowMapResolution` at 1024 (512 on weak phones) and `shadowDistance` at 64, unless the player set them
   on the Shader Options page.
 - It draws the world of most packs at a part of the screen's resolution (half on a strong phone, 40% and 30% on
-  weaker ones) and has the terrain draw its depth first. Packs Starling knows as light keep the player's
-  resolution: today Starling Visuals and MakeUp, by name.
+  weaker ones) and has the terrain draw its depth first. Light packs keep the player's resolution: Starling
+  Visuals and MakeUp, and from the next Preview (Sunrise sync 3) any pack whose `shaders.properties` says
+
+  ```properties
+  starling.light = true
+  ```
+
+  Starling's own key, which Iris and OptiFine ignore. Say it only of a pack that is light on its own lightest
+  profile: players on weak phones get the full resolution with it.
 
 So the cheap profile is what most players see. Make it look good.
 
