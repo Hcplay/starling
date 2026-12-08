@@ -400,9 +400,80 @@ impl PackEntities {
             size: vertices * std::mem::size_of::<Vertex>() as u64,
             usage: wgpu::BufferUsages::VERTEX
                 | wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST,
+                | wgpu::BufferUsages::COPY_DST
+                // SUNRISE_SKIN_CHECK reads the posed vertices back.
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         })
+    }
+
+    /// `SUNRISE_SKIN_CHECK=1` (a diagnostic build's): the frame's draws against the buffer they
+    /// draw from, and the CPU vertices the pack draws; the first problem logged at most every 2
+    /// seconds.
+    fn check(&self, posed: u32, skin: Option<&sunrise_render_core::PosedModelRuns<'_>>) {
+        let total = posed + self.scratch.len() as u32;
+        let problem = self
+            .draws
+            .iter()
+            .enumerate()
+            .find_map(|(i, d)| {
+                let end = u64::from(d.base) + u64::from(d.quads) * 4;
+                let straddles = d.base < posed && end > u64::from(posed);
+                (!d.base.is_multiple_of(4) || end > u64::from(total) || straddles || d.quads > self.quads)
+                    .then(|| {
+                        format!(
+                            "draw {i} of {}: base {} quads {} program {} pack {} shadow {}; {posed} posed + {} CPU vertices, {} indexed quads",
+                            self.draws.len(),
+                            d.base,
+                            d.quads,
+                            d.program,
+                            d.pack,
+                            d.shadow,
+                            self.scratch.len(),
+                            self.quads
+                        )
+                    })
+            })
+            .or_else(|| {
+                let skin = skin?;
+                let mut running = 0;
+                for (k, job) in skin.jobs.iter().enumerate() {
+                    if job.dst != running || !job.count.is_multiple_of(4) {
+                        return Some(format!(
+                            "posed job {k} of {}: {job:?} after {running}",
+                            skin.jobs.len()
+                        ));
+                    }
+                    running += job.count;
+                }
+                (running != skin.vertices)
+                    .then(|| format!("posed jobs write {running}, the frame counts {}", skin.vertices))
+            })
+            .or_else(|| {
+                self.scratch.chunks(4).enumerate().find_map(|(q, quad)| {
+                    quad.iter()
+                        .any(|v| v.pos.iter().any(|c| !c.is_finite() || c.abs() > 65_536.0))
+                        .then(|| {
+                            format!(
+                                "CPU quad {q} (buffer vertex {}): {:?}",
+                                posed as usize + 4 * q,
+                                quad
+                            )
+                        })
+                })
+            });
+        let Some(problem) = problem else {
+            return;
+        };
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let Ok(mut last) = LAST.lock() else {
+            return;
+        };
+        if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+        log::warn!("SUNRISE_SKIN_CHECK pack: {problem}");
     }
 
     fn index_buffer(device: &wgpu::Device, vertices: u64) -> wgpu::Buffer {
@@ -760,6 +831,10 @@ impl PackEntities {
         }
         if !self.uniforms.is_empty() {
             queue.write_buffer(&self.slots, 0, &self.uniforms);
+        }
+        static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *CHECK.get_or_init(|| std::env::var_os("SUNRISE_SKIN_CHECK").is_some()) {
+            self.check(posed, skin);
         }
     }
 

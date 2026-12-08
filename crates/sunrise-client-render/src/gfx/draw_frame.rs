@@ -2156,6 +2156,9 @@ impl Renderer {
                     &self.entity_buffer,
                     outline_base,
                 );
+                if entity_skin::check::wanted() {
+                    skinner.check_pack(&self.device, &self.queue, &mut encoder, skin, target);
+                }
             } else {
                 skinner.dispatch(
                     &self.device,

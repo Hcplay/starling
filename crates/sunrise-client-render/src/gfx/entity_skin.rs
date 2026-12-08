@@ -18,6 +18,8 @@ use super::upload::Uploads;
 use crate::mesher::Vertex;
 use std::ops::Range;
 
+pub(crate) mod check;
+
 /// A model vertex: position / 16, model UV, the face's normal as an axis (0..2
 /// = +x, +y, +z; 3..5 = -x, -y, -z), the part's index in its model.
 #[repr(C)]
@@ -303,6 +305,8 @@ pub(crate) struct EntitySkin {
     staged: Vec<SkinJob>,
     /// The bind group and the buffers it binds (buffers compare by identity).
     group: Option<(wgpu::BindGroup, [wgpu::Buffer; 4])>,
+    /// `SUNRISE_SKIN_CHECK`'s state, when set.
+    check: Option<check::SkinCheck>,
 }
 
 /// A storage buffer that grows to the next power of two.
@@ -383,7 +387,23 @@ impl EntitySkin {
             },
             staged: Vec::new(),
             group: None,
+            check: check::wanted().then(check::SkinCheck::new),
         })
+    }
+
+    /// `SUNRISE_SKIN_CHECK`: checks the frame [`EntitySkin::dispatch_pack`] just recorded
+    /// into `encoder`, writing `out`.
+    pub(super) fn check_pack(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &SkinFrame,
+        out: &wgpu::Buffer,
+    ) {
+        if let Some(check) = &mut self.check {
+            check.frame(device, queue, encoder, &self.model, frame, out);
+        }
     }
 
     /// The model vertices stored (`SkinFrame::base` of the next frame).
