@@ -472,6 +472,22 @@ impl PackEntities {
                 )
             })
         });
+        // What the camera draws of the CPU vertices: each pack draw's run.
+        for d in &self.draws {
+            if !d.pack || d.base < posed {
+                continue;
+            }
+            let start = (d.base - posed) as usize;
+            let end = (start + d.quads as usize * 4).min(self.scratch.len());
+            crate::spike_check::scan(
+                &format!(
+                    "pack draw (program {}{})",
+                    d.program,
+                    if d.water_mask { ", water mask" } else { "" }
+                ),
+                &self.scratch[start.min(end)..end],
+            );
+        }
         let shadows = self.draws.iter().filter(|d| d.shadow).count();
         static SUMMARY: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
         if let Ok(mut last) = SUMMARY.lock()

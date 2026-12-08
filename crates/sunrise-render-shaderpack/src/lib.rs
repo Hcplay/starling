@@ -17,6 +17,7 @@ pub mod pack_textures;
 pub mod pack_timing;
 pub mod pack_uniforms;
 pub mod pack_weather;
+pub mod spike_check;
 pub(crate) mod timing;
 
 /// The client's loss-aware `Device::poll` (`gfx::in_flight::poll_live`), which turns the panic a

@@ -2009,6 +2009,36 @@ impl crate::game::ClientGame<'_> {
                             &frame.spans,
                         );
                     }
+                    // Starling diagnostic (`SUNRISE_SKIN_CHECK`): each slow frame and the steps
+                    // it spent its time in, from this thread's spans (recorded while it is set).
+                    static SKIN_CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                    if *SKIN_CHECK.get_or_init(|| std::env::var_os("SUNRISE_SKIN_CHECK").is_some())
+                    {
+                        sunrise_level::spans::record_here(true);
+                        if let Some(frame) = &booked {
+                            let frame_ms = now.duration_since(frame.started).as_secs_f32() * 1000.0;
+                            if frame_ms > 45.0 {
+                                let mut steps: Vec<_> =
+                                    frame.spans.iter().filter(|s| s.ms >= 3.0).collect();
+                                steps.sort_by(|a, b| b.ms.total_cmp(&a.ms));
+                                let steps: Vec<String> = steps
+                                    .iter()
+                                    .take(16)
+                                    .map(|s| format!("{} {:.1} (depth {})", s.name, s.ms, s.depth))
+                                    .collect();
+                                let stamp = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map_or(0, |d| d.as_millis() % 1_000_000);
+                                log::warn!(
+                                    "SUNRISE_SKIN_CHECK slow frame at {stamp}: {frame_ms:.1} ms, GPU {:?} ms, waited {:?}, culprit {:?}; steps: {}",
+                                    frame.gpu_ms,
+                                    self.client.renderer.0.as_ref().map(|r| r.last_wait),
+                                    sunrise_level::spans::culprit(&frame.spans),
+                                    steps.join(", ")
+                                );
+                            }
+                        }
+                    }
                     self.client.upload_pace.frame(elapsed);
                     // Arrow-key camera controls belong to gameplay; chat and
                     // other screens use the same keys for their own navigation.

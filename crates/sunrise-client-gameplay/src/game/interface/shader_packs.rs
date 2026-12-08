@@ -1463,9 +1463,11 @@ impl crate::game::ClientGame<'_> {
                         note_light_shader_pack(name, properties.get("starling.light"));
                         // Starling: on a phone whatever the profile: it pays for itself even on a
                         // pack's highest settings, and the player picks a profile for how it looks.
+                        // Diagnostic switch: `SUNRISE_SHADER_PACK_NO_PREPASS` turns it off.
                         renderer.set_pack_prepass(
                             (cfg!(target_os = "android") || profile == AUTO_PROFILE)
-                                && !light_shader_pack(name),
+                                && !light_shader_pack(name)
+                                && std::env::var_os("SUNRISE_SHADER_PACK_NO_PREPASS").is_none(),
                         );
                         // Lava's faces draw with the solid terrain's program.
                         renderer.set_pack_lava_layers(

@@ -1808,6 +1808,14 @@ impl Renderer {
             entities = &self.pack_entity_rest;
         }
         self.hook_geometry.entity_spans.clear();
+        // Starling diagnostic (`SUNRISE_SKIN_CHECK`): the lists Sunrise draws to the camera.
+        if sunrise_render_shaderpack::spike_check::wanted() && !frame.title {
+            use sunrise_render_shaderpack::spike_check::scan;
+            scan(if pack_entities { "rest" } else { "entities" }, entities);
+            scan("hand", frame.hand);
+            scan("see-through", merged_see_through);
+            scan("additive", frame.additive);
+        }
         // GameRenderer.useImprovedTransparency. A shader pack keeps its own
         // path.
         let oit_on = !frame.title && self.oit_active_for(self.improved_transparency);
@@ -2309,6 +2317,12 @@ impl Renderer {
                         quads.additive.as_slice(),
                     )
                 });
+        if sunrise_render_shaderpack::spike_check::wanted() && !frame.title {
+            use sunrise_render_shaderpack::spike_check::scan;
+            scan("particles (opaque)", opaque);
+            scan("particles (translucent)", translucent);
+            scan("particles (additive)", additive);
+        }
         let opaque_draw = self.explicit_opaque_particles.prepare(
             &self.device,
             &mut self.uploads,
