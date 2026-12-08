@@ -408,11 +408,84 @@ impl PackEntities {
     }
 
     /// `SUNRISE_SKIN_CHECK=1` (a diagnostic build's): the frame's draws against the buffer they
-    /// draw from, and the CPU vertices the pack draws; the first problem logged at most every 2
-    /// seconds.
-    fn check(&self, posed: u32, skin: Option<&sunrise_render_core::PosedModelRuns<'_>>) {
+    /// draw from, the CPU vertices the pack draws, and the local player's runs (drawn on the CPU,
+    /// casting its shadow); the first problem of each kind logged at most every 2 seconds, and a
+    /// summary every 10.
+    fn check(
+        &self,
+        posed: u32,
+        skin: Option<&sunrise_render_core::PosedModelRuns<'_>>,
+        entities: &[Vertex],
+        spans: &[EntitySpan],
+    ) {
+        let garbage = |v: &Vertex| {
+            v.pos.iter().chain(&v.uv).any(|c| !c.is_finite())
+                || v.pos.iter().any(|c| c.abs() > 65_536.0)
+        };
+        let width = |quad: &[Vertex]| {
+            let first = glam::Vec3::from_array(quad[0].pos);
+            quad.iter()
+                .map(|v| glam::Vec3::from_array(v.pos).distance(first))
+                .fold(0.0, f32::max)
+        };
+        let (mut low, mut high) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        let mut player_vertices = 0;
+        let mut player = None;
+        for (i, span) in spans.iter().enumerate() {
+            if !span.player {
+                continue;
+            }
+            let end = spans
+                .get(i + 1)
+                .map_or(entities.len(), |s| s.start as usize)
+                .min(entities.len());
+            let start = (span.start as usize).min(end);
+            player_vertices += end - start;
+            for (q, quad) in entities[start..end].chunks(4).enumerate() {
+                for v in quad {
+                    for a in 0..3 {
+                        low[a] = low[a].min(v.pos[a]);
+                        high[a] = high[a].max(v.pos[a]);
+                    }
+                }
+                let wide = width(quad);
+                if player.is_none() && (quad.iter().any(garbage) || !(wide <= 8.0)) {
+                    player = Some(format!(
+                        "span {i} {span:?} quad {q} (vertex {}) {wide:.1} blocks wide: {quad:?}",
+                        start + 4 * q
+                    ));
+                }
+            }
+        }
+        let extent = (0..3).map(|a| high[a] - low[a]).fold(0.0, f32::max);
+        if player.is_none() && player_vertices > 0 && !(extent <= 8.0) {
+            player = Some(format!(
+                "{player_vertices} vertices over {extent:.1} blocks: {low:?}..{high:?}"
+            ));
+        }
+        let cpu = self.scratch.chunks(4).enumerate().find_map(|(q, quad)| {
+            quad.iter().any(garbage).then(|| {
+                format!(
+                    "quad {q} (buffer vertex {}): {:?}",
+                    posed as usize + 4 * q,
+                    quad
+                )
+            })
+        });
+        let shadows = self.draws.iter().filter(|d| d.shadow).count();
+        static SUMMARY: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        if let Ok(mut last) = SUMMARY.lock()
+            && last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(10))
+        {
+            *last = Some(std::time::Instant::now());
+            log::warn!(
+                "SUNRISE_SKIN_CHECK pack: {} draws ({shadows} cast), {posed} posed + {} CPU vertices; player {player_vertices} vertices over {low:?}..{high:?}",
+                self.draws.len(),
+                self.scratch.len()
+            );
+        }
         let total = posed + self.scratch.len() as u32;
-        let problem = self
+        let draws = self
             .draws
             .iter()
             .enumerate()
@@ -433,47 +506,45 @@ impl PackEntities {
                             self.quads
                         )
                     })
-            })
-            .or_else(|| {
-                let skin = skin?;
-                let mut running = 0;
-                for (k, job) in skin.jobs.iter().enumerate() {
-                    if job.dst != running || !job.count.is_multiple_of(4) {
-                        return Some(format!(
-                            "posed job {k} of {}: {job:?} after {running}",
-                            skin.jobs.len()
-                        ));
-                    }
-                    running += job.count;
-                }
-                (running != skin.vertices)
-                    .then(|| format!("posed jobs write {running}, the frame counts {}", skin.vertices))
-            })
-            .or_else(|| {
-                self.scratch.chunks(4).enumerate().find_map(|(q, quad)| {
-                    quad.iter()
-                        .any(|v| v.pos.iter().any(|c| !c.is_finite() || c.abs() > 65_536.0))
-                        .then(|| {
-                            format!(
-                                "CPU quad {q} (buffer vertex {}): {:?}",
-                                posed as usize + 4 * q,
-                                quad
-                            )
-                        })
-                })
             });
-        let Some(problem) = problem else {
-            return;
-        };
-        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let jobs = skin.and_then(|skin| {
+            let mut running = 0;
+            for (k, job) in skin.jobs.iter().enumerate() {
+                if job.dst != running || !job.count.is_multiple_of(4) {
+                    return Some(format!(
+                        "job {k} of {}: {job:?} after {running}",
+                        skin.jobs.len()
+                    ));
+                }
+                running += job.count;
+            }
+            (running != skin.vertices)
+                .then(|| format!("jobs write {running}, the frame counts {}", skin.vertices))
+        });
+        static LAST: std::sync::Mutex<Vec<(&str, std::time::Instant)>> =
+            std::sync::Mutex::new(Vec::new());
         let Ok(mut last) = LAST.lock() else {
             return;
         };
-        if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2)) {
-            return;
+        for (kind, problem) in [
+            ("draws", draws),
+            ("posed jobs", jobs),
+            ("CPU vertices", cpu),
+            ("player", player),
+        ] {
+            let Some(problem) = problem else {
+                continue;
+            };
+            let now = std::time::Instant::now();
+            if last.iter().any(|(k, t)| {
+                *k == kind && now.duration_since(*t) < std::time::Duration::from_secs(2)
+            }) {
+                continue;
+            }
+            last.retain(|(k, _)| *k != kind);
+            last.push((kind, now));
+            log::warn!("SUNRISE_SKIN_CHECK pack {kind}: {problem}");
         }
-        *last = Some(std::time::Instant::now());
-        log::warn!("SUNRISE_SKIN_CHECK pack: {problem}");
     }
 
     fn index_buffer(device: &wgpu::Device, vertices: u64) -> wgpu::Buffer {
@@ -834,7 +905,7 @@ impl PackEntities {
         }
         static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *CHECK.get_or_init(|| std::env::var_os("SUNRISE_SKIN_CHECK").is_some()) {
-            self.check(posed, skin);
+            self.check(posed, skin, entities, spans);
         }
     }
 
