@@ -320,8 +320,37 @@ pub struct NativePost {
     format: wgpu::TextureFormat,
     /// Under 0.2: the decode, the picture and the tonemap.
     display: Option<Display>,
-    /// The world's TLAS for `rt_trace`/`rt_occluded` ([ray_tracing] packs).
-    tlas: Option<wgpu::Tlas>,
+    /// The world's ray-tracing resource for `rt_trace`/`rt_occluded` ([ray_tracing] packs).
+    tlas: Option<OwnedRtResource>,
+}
+
+/// Ray-tracing resource bound at `RT_TLAS_BINDING` (14): hardware TLAS or 3D voxel grid.
+#[derive(Clone, Copy)]
+pub enum RtResource<'a> {
+    Tlas(&'a wgpu::Tlas),
+    Voxel(&'a wgpu::TextureView),
+}
+
+#[derive(Clone)]
+enum OwnedRtResource {
+    Tlas(wgpu::Tlas),
+    Voxel(wgpu::TextureView),
+}
+
+impl OwnedRtResource {
+    fn from_ref(r: RtResource<'_>) -> Self {
+        match r {
+            RtResource::Tlas(t) => Self::Tlas(t.clone()),
+            RtResource::Voxel(v) => Self::Voxel(v.clone()),
+        }
+    }
+
+    fn as_ref(&self) -> RtResource<'_> {
+        match self {
+            Self::Tlas(t) => RtResource::Tlas(t),
+            Self::Voxel(v) => RtResource::Voxel(v),
+        }
+    }
 }
 
 /// The `frame` every stage of a pack reads (group 3, binding 0), written once a frame, and
@@ -358,9 +387,8 @@ pub struct NativeFrame {
     /// Whether the pack's material reads `reflection` (`NativePack::new`): else no mirror
     /// is drawn and `has_reflection` stays 0.
     pub reflects: bool,
-    /// The world's TLAS for `rt_trace`/`rt_occluded` ([ray_tracing] packs): the renderer's
-    /// object, shared, so rebuilds into it reach every group bound with it.
-    tlas: Option<wgpu::Tlas>,
+    /// The world's ray-tracing resource for `rt_trace`/`rt_occluded` ([ray_tracing] packs).
+    tlas: Option<OwnedRtResource>,
     /// Last frame's view-projection, camera and time (`write`).
     last: Option<([[f32; 4]; 4], glam::DVec3, std::time::Instant)>,
     /// The eased eye light (block, sky) and being in water and lava (`write`); NaN until the
@@ -435,14 +463,21 @@ fn frame_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// The world's TLAS for the ray-tracing helpers ([ray_tracing] packs), binding 14:
-/// free in the frame and post layouts alike.
-fn tlas_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+/// The world's ray-tracing resource for `[ray_tracing]` packs, binding 14.
+fn tlas_entry(visibility: wgpu::ShaderStages, is_voxel: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding: horizon_shader_api::stages::RT_TLAS_BINDING,
         visibility,
-        ty: wgpu::BindingType::AccelerationStructure {
-            vertex_return: false,
+        ty: if is_voxel {
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            }
+        } else {
+            wgpu::BindingType::AccelerationStructure {
+                vertex_return: false,
+            }
         },
         count: None,
     }
@@ -479,7 +514,7 @@ impl NativeFrame {
         lights: super::block_light::LightTable,
         pbr: Option<&[wgpu::Texture; 2]>,
         (api, linear): (Api, bool),
-        tlas: Option<&wgpu::Tlas>,
+        tlas: Option<RtResource<'_>>,
     ) -> Self {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Native shader pack frame"),
@@ -500,8 +535,11 @@ impl NativeFrame {
             pbr_entry(12),
             pbr_entry(13),
         ];
-        if tlas.is_some() {
-            entries.push(tlas_entry(wgpu::ShaderStages::FRAGMENT));
+        if let Some(rt) = tlas {
+            entries.push(tlas_entry(
+                wgpu::ShaderStages::FRAGMENT,
+                matches!(rt, RtResource::Voxel(_)),
+            ));
         }
         let block_light_entries = [
             wgpu::BindGroupLayoutEntry {
@@ -610,7 +648,7 @@ impl NativeFrame {
             linear,
             decoder: (api == Api::V0_2).then(|| Decoder::new(device, linear)),
             mirror: None,
-            tlas: tlas.cloned(),
+            tlas: tlas.map(OwnedRtResource::from_ref),
             last: None,
             eye: [f32::NAN; 4],
             history_reset: true,
@@ -646,7 +684,7 @@ impl NativeFrame {
         textures: &[(wgpu::TextureView, wgpu::Sampler)],
         block_light: &super::block_light::BlockLight,
         pbr: &[wgpu::TextureView; 2],
-        tlas: Option<&wgpu::Tlas>,
+        tlas: Option<RtResource<'_>>,
     ) -> wgpu::BindGroup {
         let opaque_depth = opaque_depth.create_view(&Default::default());
         let opaque_color = opaque_color.create_view(&Default::default());
@@ -707,10 +745,13 @@ impl NativeFrame {
             },
         ]);
         entries.extend(pack_texture_group_entries(textures));
-        if let Some(tlas) = tlas {
+        if let Some(rt) = tlas {
             entries.push(wgpu::BindGroupEntry {
                 binding: horizon_shader_api::stages::RT_TLAS_BINDING,
-                resource: wgpu::BindingResource::AccelerationStructure(tlas),
+                resource: match rt {
+                    RtResource::Tlas(tlas) => wgpu::BindingResource::AccelerationStructure(tlas),
+                    RtResource::Voxel(view) => wgpu::BindingResource::TextureView(view),
+                },
             });
         }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -819,7 +860,7 @@ impl NativeFrame {
             &self.textures,
             &self.block_light,
             &self.pbr,
-            self.tlas.as_ref(),
+            self.tlas.as_ref().map(OwnedRtResource::as_ref),
         );
     }
 
@@ -1039,7 +1080,7 @@ impl NativePost {
         format: wgpu::TextureFormat,
         frame: &NativeFrame,
         tonemap: Option<&CheckedStage>,
-        tlas: Option<&wgpu::Tlas>,
+        tlas: Option<RtResource<'_>>,
     ) -> Result<Self, String> {
         let targets = manifest.post_targets();
         let outputs: Vec<Option<usize>> = manifest
@@ -1071,8 +1112,11 @@ impl NativePost {
             .extend((0..targets.len() as u32).map(|j| {
                 texture_entry(horizon_shader_api::stages::POST_TARGET_BINDING + j, float)
             }));
-        if tlas.is_some() {
-            entries.push(tlas_entry(wgpu::ShaderStages::FRAGMENT));
+        if let Some(rt) = tlas {
+            entries.push(tlas_entry(
+                wgpu::ShaderStages::FRAGMENT,
+                matches!(rt, RtResource::Voxel(_)),
+            ));
         }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Native shader pack post"),
@@ -1198,7 +1242,7 @@ impl NativePost {
             plan,
             format,
             display,
-            tlas: tlas.cloned(),
+            tlas: tlas.map(OwnedRtResource::from_ref),
         })
     }
 
@@ -1408,11 +1452,16 @@ impl NativePost {
                     }
                 }));
             }
-            // The world's TLAS ([ray_tracing] packs, #470).
-            if let Some(tlas) = &self.tlas {
+            // The world's ray-tracing resource ([ray_tracing] packs, #470).
+            if let Some(rt) = &self.tlas {
                 entries.push(wgpu::BindGroupEntry {
                     binding: horizon_shader_api::stages::RT_TLAS_BINDING,
-                    resource: wgpu::BindingResource::AccelerationStructure(tlas),
+                    resource: match rt {
+                        OwnedRtResource::Tlas(tlas) => {
+                            wgpu::BindingResource::AccelerationStructure(tlas)
+                        }
+                        OwnedRtResource::Voxel(view) => wgpu::BindingResource::TextureView(view),
+                    },
                 });
             }
             device.create_bind_group(&wgpu::BindGroupDescriptor {

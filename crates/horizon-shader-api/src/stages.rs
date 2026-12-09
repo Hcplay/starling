@@ -937,6 +937,117 @@ fn rt_occluded(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32) -> f32
 }
 ";
 
+/// Software 3D Voxel Ray-Tracing helpers for GPUs without hardware ray queries (e.g. Mali-G615):
+/// binds a 128x64x128 toroidal 3D voxel volume at group 3, binding 14 and implements `rt_trace`,
+/// `rt_occluded`, and `rt_trace_voxel` via Amanatides-Woo 3D DDA traversal in world space.
+pub const VOXEL_RT_HELPERS: &str = "\
+@group(3) @binding(14) var rt_voxel_grid: texture_3d<f32>;
+
+struct RtHit {
+    hit: bool,
+    t: f32,
+    instance: u32,
+    primitive: u32,
+    bary: vec2<f32>,
+}
+
+struct RtVoxelHit {
+    hit: bool,
+    t: f32,
+    normal: vec3<f32>,
+    color: vec3<f32>,
+    emissive: f32,
+    is_water: bool,
+}
+
+fn rt_sample_voxel(cell: vec3<i32>) -> vec4<f32> {
+    let center = vec3<i32>(floor(frame.camera_position));
+    let d = cell - center;
+    if (abs(d.x) > 63 || abs(d.y) > 31 || abs(d.z) > 63) {
+        return vec4<f32>(0.0);
+    }
+    let wrapped = cell & vec3<i32>(127, 63, 127);
+    return textureLoad(rt_voxel_grid, wrapped, 0);
+}
+
+fn rt_trace_voxel(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32) -> RtVoxelHit {
+    let rdir = normalize(dir);
+    let world_pos = frame.camera_position + origin + rdir * t_min;
+    var cell = vec3<i32>(floor(world_pos));
+    let step_dir = vec3<i32>(
+        select(-1, 1, rdir.x >= 0.0),
+        select(-1, 1, rdir.y >= 0.0),
+        select(-1, 1, rdir.z >= 0.0)
+    );
+    let inv_dir = vec3<f32>(
+        select(1e30, 1.0 / rdir.x, abs(rdir.x) > 1e-6),
+        select(1e30, 1.0 / rdir.y, abs(rdir.y) > 1e-6),
+        select(1e30, 1.0 / rdir.z, abs(rdir.z) > 1e-6)
+    );
+    let t_delta = abs(inv_dir);
+    let next_bound = vec3<f32>(cell) + vec3<f32>(
+        select(0.0, 1.0, rdir.x >= 0.0),
+        select(0.0, 1.0, rdir.y >= 0.0),
+        select(0.0, 1.0, rdir.z >= 0.0)
+    );
+    var t_max_axis = (next_bound - world_pos) * inv_dir;
+    var t_curr: f32 = 0.0;
+    var hit_normal = vec3<f32>(0.0, 1.0, 0.0);
+
+    for (var i: i32 = 0; i < 96; i = i + 1) {
+        let v = rt_sample_voxel(cell);
+        if (i > 0 && v.a > 0.003) {
+            let t_hit = t_min + t_curr;
+            if (t_hit <= t_max) {
+                let is_emissive = select(0.0, 1.0, v.a > 0.78 && v.a <= 0.98);
+                let is_water = v.a > 0.98;
+                return RtVoxelHit(true, t_hit, hit_normal, v.rgb, is_emissive, is_water);
+            }
+            break;
+        }
+        if (t_max_axis.x < t_max_axis.y) {
+            if (t_max_axis.x < t_max_axis.z) {
+                t_curr = t_max_axis.x;
+                t_max_axis.x = t_max_axis.x + t_delta.x;
+                cell.x = cell.x + step_dir.x;
+                hit_normal = vec3<f32>(f32(-step_dir.x), 0.0, 0.0);
+            } else {
+                t_curr = t_max_axis.z;
+                t_max_axis.z = t_max_axis.z + t_delta.z;
+                cell.z = cell.z + step_dir.z;
+                hit_normal = vec3<f32>(0.0, 0.0, f32(-step_dir.z));
+            }
+        } else {
+            if (t_max_axis.y < t_max_axis.z) {
+                t_curr = t_max_axis.y;
+                t_max_axis.y = t_max_axis.y + t_delta.y;
+                cell.y = cell.y + step_dir.y;
+                hit_normal = vec3<f32>(0.0, f32(-step_dir.y), 0.0);
+            } else {
+                t_curr = t_max_axis.z;
+                t_max_axis.z = t_max_axis.z + t_delta.z;
+                cell.z = cell.z + step_dir.z;
+                hit_normal = vec3<f32>(0.0, 0.0, f32(-step_dir.z));
+            }
+        }
+        if (t_min + t_curr > t_max) {
+            break;
+        }
+    }
+    return RtVoxelHit(false, t_max, vec3<f32>(0.0), vec3<f32>(0.0), 0.0, false);
+}
+
+fn rt_trace(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32) -> RtHit {
+    let h = rt_trace_voxel(origin, dir, t_min, t_max);
+    return RtHit(h.hit, h.t, 0u, 0u, vec2<f32>(0.0));
+}
+
+fn rt_occluded(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32) -> f32 {
+    let h = rt_trace_voxel(origin, dir, t_min, t_max);
+    return select(0.0, 1.0, h.hit && !h.is_water);
+}
+";
+
 /// The declarations of a pack's `[[textures]]`, part of every stage's prelude.
 pub fn texture_declarations(textures: &[crate::manifest::PackTexture]) -> String {
     let mut out = String::new();
@@ -998,6 +1109,12 @@ pub fn post_target_declarations(manifest: &crate::manifest::Manifest) -> String 
 /// The WGSL of the stage `kind` whose own file is `file`: the prelude, the
 /// pack's shared files in order, the file, then the entry points, all of the pack's line.
 pub fn compose(pack: &Pack, kind: StageKind, file: &str) -> Composed {
+    compose_with_rt(pack, kind, file, false)
+}
+
+/// Like [`compose`], with `voxel_rt = true` using the 3D voxel DDA fallback instead of hardware
+/// `wgpu_ray_query`.
+pub fn compose_with_rt(pack: &Pack, kind: StageKind, file: &str, voxel_rt: bool) -> Composed {
     let api = pack.manifest.api;
     let mut composed = Composed {
         text: String::new(),
@@ -1014,13 +1131,13 @@ pub fn compose(pack: &Pack, kind: StageKind, file: &str) -> Composed {
             .push((name.to_owned(), start..composed.text.len()));
     };
     let mut prelude = String::new();
-    if pack.manifest.ray_tracing.is_some() {
+    if pack.manifest.ray_tracing.is_some() && !voxel_rt {
         prelude += RT_ENABLE;
     }
     prelude += &kind.prelude(api);
     if pack.manifest.ray_tracing.is_some() && matches!(kind, StageKind::Material | StageKind::Post)
     {
-        prelude += RT_HELPERS;
+        prelude += if voxel_rt { VOXEL_RT_HELPERS } else { RT_HELPERS };
     }
     prelude += &texture_declarations(&pack.manifest.textures);
     if kind == StageKind::Post {

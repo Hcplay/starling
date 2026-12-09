@@ -608,3 +608,12 @@ fn a_0_1_pack_doesn_t_see_0_2_s_names() {
     );
     assert_eq!(p.file, GRADE, "{p}");
 }
+
+#[test]
+fn starling_voxel_rt_pack_validates_in_voxel_rt_mode() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packaging/shaderpacks/starling-voxel-rt");
+    let pack = Pack::read(&dir).expect("read starling-voxel-rt pack");
+    horizon_shader_api::check_with_rt(&pack, true)
+        .unwrap_or_else(|e| panic!("voxel rt pack failed validation: {e:?}"));
+}

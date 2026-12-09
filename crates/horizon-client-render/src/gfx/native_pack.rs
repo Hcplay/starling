@@ -92,7 +92,7 @@ impl NativePack {
         report: Report,
         constants: &[(String, f64)],
         lights: super::block_light::LightTable,
-        tlas: Option<&wgpu::Tlas>,
+        tlas: Option<super::native_post::RtResource<'_>>,
     ) -> Result<(Self, Vec<String>), String> {
         // A backend may refuse a layout or pipeline the pack asks for (a stage's bindings
         // past its sampled-texture limit, say, as OpenGL's 16 was before #10095): the pack
@@ -114,7 +114,7 @@ impl NativePack {
         report: Report,
         constants: &[(String, f64)],
         lights: super::block_light::LightTable,
-        tlas: Option<&wgpu::Tlas>,
+        tlas: Option<super::native_post::RtResource<'_>>,
     ) -> Result<(Self, Vec<String>), String> {
         let (globals, format) = (terrain.globals, terrain.format);
         let textures = super::native_post::pack_textures(device, queue, &report);

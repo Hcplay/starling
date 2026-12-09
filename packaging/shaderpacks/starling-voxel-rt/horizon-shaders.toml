@@ -1,0 +1,87 @@
+schema = 1
+id = "starling_voxel_rt"
+name = "Starling Voxel RT"
+version = "1.0.0"
+api = "0.1"
+description = "Real-time 3D Voxel Ray Tracing (world-space reflections, ray-traced shadows, and voxel GI) for mobile."
+authors = ["Starling"]
+license = "MIT"
+shared = ["common.wgsl"]
+
+[sky]
+file = "sky.wgsl"
+
+[material]
+file = "material.wgsl"
+name = "Voxel Ray-Traced Terrain"
+
+[[post]]
+file = "post/grade.wgsl"
+name = "Bloom & ACES Tonemap"
+
+[ray_tracing]
+
+[[options]]
+id = "rt_shadows"
+name = "Ray-Traced Shadows"
+description = "Cast real-time 3D voxel shadow rays toward the sun and moon."
+type = "bool"
+default = true
+
+[[options]]
+id = "rt_reflections"
+name = "Ray-Traced Reflections"
+description = "Cast world-space reflection rays (reflects off-screen blocks, behind you, and sky)."
+type = "bool"
+default = true
+
+[[options]]
+id = "rt_gi"
+name = "Voxel Global Illumination"
+description = "Trace indirect bounce rays for colored light and soft sky occlusion."
+type = "bool"
+default = true
+
+[[options]]
+id = "rt_distance"
+name = "Ray Trace Distance"
+description = "Maximum world-space ray length in blocks."
+type = "float"
+default = 48.0
+min = 16.0
+max = 64.0
+step = 8.0
+
+[[options]]
+id = "water_waves"
+name = "Water Ripples"
+description = "Animated water surface normals for realistic reflections."
+type = "bool"
+default = true
+
+[[options]]
+id = "bloom"
+name = "Emissive Bloom"
+description = "Soft glow around lava, torches, glowstone, and sun reflections."
+type = "bool"
+default = true
+
+[[options]]
+id = "exposure"
+name = "Exposure"
+description = "Overall brightness before tone mapping."
+type = "float"
+default = 1.15
+min = 0.5
+max = 2.5
+step = 0.05
+
+[[options]]
+id = "saturation"
+name = "Saturation"
+description = "Color vibrance."
+type = "float"
+default = 1.15
+min = 0.5
+max = 1.8
+step = 0.05

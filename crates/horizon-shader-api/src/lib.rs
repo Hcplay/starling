@@ -10,11 +10,11 @@ pub mod package;
 pub mod reference;
 pub mod stages;
 
-pub use check::{Problem, Report, check};
+pub use check::{Problem, Report, check, check_with_rt};
 pub use inputs::Frame;
 pub use manifest::{
     API, Api, Blend, LightColor, MANIFEST, Manifest, Material, OptionKind, OptionPage, PackOption,
     PackTexture, PageItem, Primaries, RayTracing, SCHEMA, SpriteTag, Stage,
 };
 pub use package::{EXTENSION, Pack};
-pub use stages::{Composed, StageKind, compose};
+pub use stages::{Composed, StageKind, compose, compose_with_rt};

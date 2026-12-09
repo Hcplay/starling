@@ -55,47 +55,24 @@ pub(in crate::gfx) fn horizon_scene() -> bool {
     asked(std::env::var("HORIZON_RAY_TRACING").ok().as_deref())
 }
 
-/// The Ray Tracing switch's offer (#470): greyed out where the adapter has no ray queries,
-/// with the device extensions it lacks, which the log names too.
+/// The Ray Tracing switch's offer (#470): available on all devices—using hardware
+/// `VK_KHR_ray_query` where offered, and our 3D Voxel Ray-Tracing DDA fallback elsewhere.
 pub(super) fn note_offer(adapter: &wgpu::Adapter) {
     let info = adapter.get_info();
     let offered = adapter.features().contains(RAY_QUERY);
-    crate::graphics::offer_ray_tracing(offered);
+    crate::graphics::offer_ray_tracing(true);
+    crate::graphics::set_ray_tracing_missing(None);
     if offered {
-        crate::graphics::set_ray_tracing_missing(None);
         log::info!(
-            "Horizon renderer: {} offers ray queries (the Ray Tracing switch is available)",
+            "Horizon renderer: {} offers hardware ray queries (the Ray Tracing switch is available)",
             info.name
         );
         return;
     }
-    // wgpu offers ray queries only when the driver lists all four extensions.
-    #[cfg(not(target_os = "macos"))]
-    {
-        let missing = horizon_hdr::ray_query_missing_extensions(adapter).unwrap_or_default();
-        crate::graphics::set_ray_tracing_missing((!missing.is_empty()).then_some(&missing));
-        if missing.is_empty() {
-            log::info!(
-                "Horizon renderer: {} lists the ray-query extensions, but wgpu offers no ray \
-                 queries; the Ray Tracing switch stays off",
-                info.name
-            );
-        } else {
-            log::info!(
-                "Horizon renderer: {} offers no ray queries; driver lacks {}. The Ray Tracing \
-                 switch stays off",
-                info.name,
-                missing.join(", ")
-            );
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        crate::graphics::set_ray_tracing_missing(None);
-        log::info!(
-            "Horizon renderer: Metal offers no ray queries; the Ray Tracing switch stays off"
-        );
-    }
+    log::info!(
+        "Horizon renderer: {} has no hardware ray queries; 3D Voxel Ray Tracing is active",
+        info.name
+    );
 }
 
 /// Whether `HORIZON_RAY_TRACING` set to `var` asks for ray tracing: only in a `horizon-extras`

@@ -10,7 +10,7 @@
 use crate::inputs::{DISPLACEMENT_INPUT, Frame};
 use crate::manifest::{OptionKind, PackOption};
 use crate::package::Pack;
-use crate::stages::{Composed, StageKind, compose};
+use crate::stages::{Composed, StageKind, compose_with_rt};
 use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 use std::collections::HashSet;
 use std::fmt;
@@ -158,6 +158,12 @@ pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
 /// its type in some stage, or one `[shadow]` sizes its map by. Returns every problem
 /// found, not just the first.
 pub fn check(pack: &Pack) -> Result<Report, Vec<Problem>> {
+    check_with_rt(pack, false)
+}
+
+/// Like [`check`], with `voxel_rt = true` validating `[ray_tracing]` packs against the
+/// 3D voxel DDA fallback instead of hardware `RAY_QUERY`.
+pub fn check_with_rt(pack: &Pack, voxel_rt: bool) -> Result<Report, Vec<Problem>> {
     let m = &pack.manifest;
     let stages = m
         .sky
@@ -171,7 +177,7 @@ pub fn check(pack: &Pack) -> Result<Report, Vec<Problem>> {
         .chain(m.entity.iter().map(|s| (StageKind::Entity, s)));
     let (mut checked, mut problems) = (Vec::new(), Vec::new());
     for (kind, stage) in stages {
-        match check_stage(pack, kind, &stage.file) {
+        match check_stage_with_rt(pack, kind, &stage.file, voxel_rt) {
             Ok(mut c) => {
                 c.label = stage.name.clone().unwrap_or_else(|| stage.file.clone());
                 checked.push(c);
@@ -230,9 +236,19 @@ pub fn check(pack: &Pack) -> Result<Report, Vec<Problem>> {
 
 /// Builds and checks one stage of `pack` from its file.
 pub fn check_stage(pack: &Pack, kind: StageKind, file: &str) -> Result<CheckedStage, Vec<Problem>> {
+    check_stage_with_rt(pack, kind, file, false)
+}
+
+/// Like [`check_stage`], with `voxel_rt = true` using the 3D voxel DDA fallback.
+pub fn check_stage_with_rt(
+    pack: &Pack,
+    kind: StageKind,
+    file: &str,
+    voxel_rt: bool,
+) -> Result<CheckedStage, Vec<Problem>> {
     // First without the entry points, so a missing or mistyped stage function
     // is reported as such rather than as a call that doesn't resolve.
-    let mut own = compose(pack, kind, file);
+    let mut own = compose_with_rt(pack, kind, file, voxel_rt);
     let entries = own.parts.pop().expect("entries are the last part");
     own.text.truncate(entries.1.start);
     // The material prelude's LabPBR functions call into the renderer: a stand-in here.
@@ -261,12 +277,12 @@ pub fn check_stage(pack: &Pack, kind: StageKind, file: &str) -> Result<CheckedSt
     if !problems.is_empty() {
         return Err(problems);
     }
-    let composed = compose(pack, kind, file);
+    let composed = compose_with_rt(pack, kind, file, voxel_rt);
     let module = parse(&composed)?;
     // Ray queries validate only with the capability; packs without `[ray_tracing]`
-    // have no ray-query IR, so the default stays strict for them.
+    // (or using the software voxel RT fallback) have no ray-query IR.
     let mut capabilities = Capabilities::default();
-    if pack.manifest.ray_tracing.is_some() {
+    if pack.manifest.ray_tracing.is_some() && !voxel_rt {
         capabilities |= Capabilities::RAY_QUERY;
     }
     let info = Validator::new(ValidationFlags::all(), capabilities)

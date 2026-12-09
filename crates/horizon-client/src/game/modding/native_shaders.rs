@@ -12,7 +12,7 @@ use std::{
 };
 
 use horizon_client::text::Text;
-use horizon_shader_api::{Api, Manifest, Pack, Primaries, check};
+use horizon_shader_api::{Api, Manifest, Pack, Primaries};
 
 use super::Game;
 
@@ -110,11 +110,12 @@ impl Game<'_> {
         let Some(renderer) = &mut self.renderer else {
             return;
         };
+        let voxel_rt = !renderer.has_hardware_ray_tracing();
         let result = Pack::read(path).map_err(|e| vec![e]).and_then(|pack| {
             if let Some(why) = not_drawn(&pack.manifest, linear_frame_switch()) {
                 return Err(vec![why]);
             }
-            let report = check(&pack)
+            let report = horizon_shader_api::check_with_rt(&pack, voxel_rt)
                 .map_err(|p| p.iter().map(ToString::to_string).collect::<Vec<String>>())?;
             // The player's values (the pack's Shader Options page), else the defaults.
             let options = &pack.manifest.options;

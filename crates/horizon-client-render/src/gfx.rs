@@ -468,6 +468,7 @@ mod readback;
 mod resident;
 mod reuse;
 mod rt;
+mod voxel_rt;
 mod screenshot;
 pub use screenshot::{PendingScreenshot, ScreenshotSave};
 mod screenshot_readback;
@@ -1531,6 +1532,8 @@ pub struct Renderer {
     /// One BLAS per live section and one TLAS over them (Advanced graphics' Ray
     /// Tracing): built as sections mesh, only on a ray-query device.
     rt: rt::RtWorld,
+    /// Software 3D voxel grid for GPUs without hardware ray queries (e.g. Mali-G615).
+    voxel_rt: voxel_rt::VoxelRtWorld,
     lods: FxHashMap<crate::lod::TileKey, lod::Tile>,
     /// Far tiles' occlusion culling slots (`lod::Tile::cull_slot`): those
     /// free, and the next never used.
@@ -2890,13 +2893,15 @@ fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 impl Renderer {
-    /// Whether this renderer's device was armed for hardware ray tracing (ray queries):
-    /// the adapter offered `EXPERIMENTAL_RAY_QUERY` and Ray Tracing (experimental) was
-    /// switched on when the device opened (#470).
-    pub fn ray_tracing(&self) -> bool {
+    /// Whether hardware ray queries are available on this device.
+    pub fn has_hardware_ray_tracing(&self) -> bool {
         self.device
             .features()
             .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+    }
+    /// Whether ray tracing (hardware ray queries or software 3D voxel RT) is enabled.
+    pub fn ray_tracing(&self) -> bool {
+        self.has_hardware_ray_tracing() || crate::graphics::ray_tracing_wanted()
     }
     /// Uploads one generation of prepared geometry. A failed upload leaves the previous
     /// generation in place.
@@ -5546,6 +5551,15 @@ impl Renderer {
             depth,
             sections: resident::Resident::default(),
             rt: rt::RtWorld::default(),
+            voxel_rt: {
+                let mut v = voxel_rt::VoxelRtWorld::default();
+                v.set_sprite_colors(voxel_rt::compute_sprite_colors(
+                    sprite_pixels,
+                    sprite_size,
+                    layers,
+                ));
+                v
+            },
             lods: FxHashMap::default(),
             lod_cull_free: Vec::new(),
             lod_cull_next: 0,
@@ -6367,12 +6381,18 @@ impl Renderer {
         let section = self.upload_mesh(mesh);
         let uploaded = section.is_some();
         self.after_mesh(key, &facts, section, fading);
-        // Ray tracing's triangle soup (#470, experimental), on a ray-query device with a
-        // ray-tracing pack: solid quads baked into world space for one BLAS per section.
-        if uploaded && self.rt_enabled() && !mesh.solid.is_empty() {
-            let origin = rt::section_origin(key);
-            self.rt
-                .note_upload(key, rt::expand_section_positions(&mesh.solid, origin));
+        // Ray tracing's triangle soup (#470, experimental) or software 3D voxel grid.
+        if uploaded && self.rt_enabled() {
+            if self.has_hardware_ray_tracing() {
+                if !mesh.solid.is_empty() {
+                    let origin = rt::section_origin(key);
+                    self.rt
+                        .note_upload(key, rt::expand_section_positions(&mesh.solid, origin));
+                }
+            } else {
+                self.voxel_rt
+                    .note_upload(key, &mesh.solid, &mesh.translucent, &mesh.lights);
+            }
         }
     }
     /// Section `key`'s new mesh drawn from now on, its quads uploaded (`section`: none when it
@@ -6686,6 +6706,7 @@ impl Renderer {
     fn release_section(&mut self, key: SectionKey) {
         if let Some(s) = self.sections.remove(key) {
             self.rt.forget(key);
+            self.voxel_rt.forget(key);
             self.release_mesh(s);
         }
     }
@@ -6979,6 +7000,7 @@ impl Renderer {
         self.sections.clear();
         self.ray_clear();
         self.rt.clear();
+        self.voxel_rt.clear();
         self.lods.clear();
         self.lod_cutout.clear();
         self.lod_retiring.clear();
@@ -7219,6 +7241,7 @@ impl Renderer {
                     self.leave_section(key);
                 } else if let Some(section) = self.sections.remove(key) {
                     self.rt.forget(key);
+                    self.voxel_rt.forget(key);
                     released.push(section);
                 }
             }
@@ -7252,6 +7275,7 @@ impl Renderer {
         let released = self.sections.remove_columns(&gone);
         for &(x, z) in columns {
             self.rt.forget_column(x, z);
+            self.voxel_rt.forget_column(x, z);
         }
         self.release_meshes(released);
     }
@@ -7839,22 +7863,27 @@ impl Renderer {
             self.native = None;
             return Ok(Vec::new());
         };
-        // Hardware ray tracing needs a ray-query device: refuse the pack with its name
-        // rather than failing its pipelines' TLAS binding.
+        // Hardware ray tracing needs a ray-query device; elsewhere we use 3D Voxel RT
+        // when Ray Tracing is switched on in Horizon's Graphics Settings.
         if report.manifest.ray_tracing.is_some() && !self.ray_tracing() {
             return Err(format!(
-                "{} needs a ray-tracing GPU (Advanced graphics' Ray Tracing): \
-                 this device offers no ray queries",
+                "{} needs Ray Tracing enabled in Graphics Settings",
                 report.manifest.name
             ));
         }
-        // The TLAS the pack's bind groups share: created empty here, filled as sections
-        // build BLASes. The object is stable, so the groups stay valid across rebuilds.
-        let tlas = report
-            .manifest
-            .ray_tracing
-            .as_ref()
-            .map(|_| self.rt.ensure_tlas(&self.device).clone());
+        let rt_res = if report.manifest.ray_tracing.is_some() {
+            if self.has_hardware_ray_tracing() {
+                Some(native_post::RtResource::Tlas(
+                    self.rt.ensure_tlas(&self.device),
+                ))
+            } else {
+                Some(native_post::RtResource::Voxel(
+                    self.voxel_rt.ensure_view(&self.device),
+                ))
+            }
+        } else {
+            None
+        };
         let terrain = native_material::TerrainShape {
             globals: &self.terrain_layout,
             flat: self.flat.as_ref().map(|f| &f.draw_layout),
@@ -7874,7 +7903,7 @@ impl Renderer {
             report,
             &constants,
             lights,
-            tlas.as_ref(),
+            rt_res,
         )?;
         self.native = pack.draws().then_some(pack);
         if self.native.is_some() {
@@ -8352,7 +8381,11 @@ impl Renderer {
     /// graphics' Ray Tracing, while a ray-tracing pack runs).
     fn rt_sync(&mut self, camera: DVec3) {
         if self.rt_enabled() {
-            self.rt.sync(&self.device, &self.queue, camera);
+            if self.has_hardware_ray_tracing() {
+                self.rt.sync(&self.device, &self.queue, camera);
+            } else {
+                self.voxel_rt.sync(&self.device, &self.queue, camera);
+            }
         }
     }
 
