@@ -1,9 +1,9 @@
 schema = 1
 id = "starling_voxel_rt"
 name = "Starling Voxel RT"
-version = "1.0.0"
+version = "1.1.0"
 api = "0.1"
-description = "Real-time 3D Voxel Ray Tracing (world-space reflections, ray-traced shadows, and voxel GI) for mobile."
+description = "Real-time 3D Voxel Ray Tracing (world-space reflections, ray-traced shadows, voxel GI, PBR materials, and water refraction) for mobile."
 authors = ["Starling"]
 license = "MIT"
 shared = ["common.wgsl"]
@@ -13,11 +13,11 @@ file = "sky.wgsl"
 
 [material]
 file = "material.wgsl"
-name = "Voxel Ray-Traced Terrain"
+name = "Voxel Ray-Traced PBR Terrain"
 
 [[post]]
 file = "post/grade.wgsl"
-name = "Bloom & ACES Tonemap"
+name = "Bloom & Color Grade"
 
 [ray_tracing]
 
@@ -38,7 +38,7 @@ default = true
 [[options]]
 id = "rt_gi"
 name = "Voxel Global Illumination"
-description = "Trace indirect bounce rays for colored light and soft sky occlusion."
+description = "Trace indirect bounce rays for colored light, emissive bounce, and soft sky occlusion."
 type = "bool"
 default = true
 
@@ -53,25 +53,42 @@ max = 64.0
 step = 8.0
 
 [[options]]
+id = "pbr_normals"
+name = "Procedural PBR Relief"
+description = "Generate crisp micro-normals and PBR specular reflections on vanilla blocks."
+type = "bool"
+default = true
+
+[[options]]
+id = "gi_strength"
+name = "GI Bounce Intensity"
+description = "Strength of colored indirect bounce light and emissive voxel GI."
+type = "float"
+default = 1.0
+min = 0.2
+max = 2.0
+step = 0.1
+
+[[options]]
 id = "water_waves"
 name = "Water Ripples"
-description = "Animated water surface normals for realistic reflections."
+description = "Animated water surface normals for realistic reflections and refraction."
 type = "bool"
 default = true
 
 [[options]]
 id = "bloom"
 name = "Emissive Bloom"
-description = "Soft glow around lava, torches, glowstone, and sun reflections."
+description = "Soft glow around lava, torches, glowstone, sea lanterns, and sun reflections."
 type = "bool"
 default = true
 
 [[options]]
 id = "exposure"
 name = "Exposure"
-description = "Overall brightness before tone mapping."
+description = "Overall brightness."
 type = "float"
-default = 1.15
+default = 1.10
 min = 0.5
 max = 2.5
 step = 0.05
@@ -81,7 +98,160 @@ id = "saturation"
 name = "Saturation"
 description = "Color vibrance."
 type = "float"
-default = 1.15
+default = 1.12
 min = 0.5
 max = 1.8
 step = 0.05
+
+# Material classes for PBR response on vanilla textures (LabPBR packs override these when present)
+[[materials]]
+id = 1
+sprites = [
+    "block/iron_block",
+    "block/gold_block",
+    "block/diamond_block",
+    "block/emerald_block",
+    "block/netherite_block",
+    "block/*copper*",
+    "block/raw_iron_block",
+    "block/raw_gold_block",
+    "block/raw_copper_block",
+    "block/*anvil*",
+    "block/*cauldron*",
+    "block/*hopper*",
+    "block/*rail*",
+    "block/chain",
+    "block/iron_bars",
+    "block/*iron_door*",
+    "block/iron_trapdoor",
+    "block/bell*",
+    "block/lightning_rod*",
+    "block/*weighted_pressure_plate*",
+]
+
+[[materials]]
+id = 2
+sprites = [
+    "block/*quartz*",
+    "block/polished_*",
+    "block/smooth_*",
+    "block/obsidian",
+    "block/crying_obsidian",
+    "block/*glazed_terracotta",
+    "block/*ice",
+    "block/*glass*",
+    "block/*prismarine*",
+    "block/*amethyst*",
+    "block/ender_chest*",
+    "block/enchanting_table*",
+]
+
+[[materials]]
+id = 3
+sprites = [
+    "block/*_ore",
+    "block/ancient_debris*",
+    "block/gilded_blackstone",
+]
+
+[[materials]]
+id = 4
+sprites = [
+    "block/*_leaves",
+    "block/short_grass",
+    "block/tall_grass*",
+    "block/*fern*",
+    "block/vine",
+    "block/*moss*",
+    "block/*azalea*",
+    "block/*_sapling",
+    "block/dandelion",
+    "block/poppy",
+    "block/blue_orchid",
+    "block/allium",
+    "block/azure_bluet",
+    "block/*_tulip",
+    "block/oxeye_daisy",
+    "block/cornflower",
+    "block/lily_of_the_valley",
+    "block/sunflower*",
+    "block/lilac*",
+    "block/rose_bush*",
+    "block/peony*",
+    "block/sugar_cane",
+    "block/kelp*",
+    "block/seagrass*",
+]
+
+[[materials]]
+id = 5
+sprites = [
+    "block/glowstone",
+    "block/sea_lantern",
+    "block/shroomlight",
+    "block/*froglight*",
+    "block/*lantern*",
+    "block/*torch*",
+    "block/*campfire*",
+    "block/lava*",
+    "block/magma",
+    "block/redstone_lamp*",
+    "block/jack_o_lantern",
+    "block/beacon",
+    "block/end_rod",
+    "block/respawn_anchor*",
+]
+
+[[materials]]
+id = 6
+sprites = [
+    "block/*stone*",
+    "block/*cobble*",
+    "block/*brick*",
+    "block/*planks*",
+    "block/*log*",
+    "block/*wood*",
+    "block/*terracotta*",
+    "block/*concrete*",
+    "block/*sand*",
+]
+
+# Colored 3D floodfill block lights
+[[lights]]
+color = [0.22, 0.85, 1.0]
+blocks = ["*soul_*"]
+
+[[lights]]
+color = [0.55, 0.92, 1.0]
+blocks = ["sea_lantern", "conduit", "beacon"]
+
+[[lights]]
+color = [1.0, 0.28, 0.10]
+blocks = ["*redstone*", "magma*"]
+
+[[lights]]
+color = [0.35, 1.0, 0.55]
+blocks = ["verdant_froglight"]
+
+[[lights]]
+color = [1.0, 0.55, 0.95]
+blocks = ["pearlescent_froglight"]
+
+[[lights]]
+color = [0.72, 0.36, 1.0]
+blocks = ["*amethyst*", "crying_obsidian", "sculk_catalyst"]
+
+[[lights]]
+color = [1.0, 0.62, 0.24]
+blocks = [
+    "*torch*",
+    "*lantern*",
+    "*campfire*",
+    "lava*",
+    "glowstone",
+    "shroomlight",
+    "ochre_froglight",
+    "jack_o_lantern",
+    "*furnace*",
+    "*smoker*",
+]

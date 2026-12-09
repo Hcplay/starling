@@ -796,6 +796,19 @@ impl Game<'_> {
             self.settings.horizon.save(dir);
         }
         self.hold_fullbright();
+        let prev_rt = horizon_client::graphics::ray_tracing_wanted();
+        let rt_now = self.settings.horizon.ray_tracing;
+        horizon_client::graphics::set_ray_tracing_wanted(rt_now);
+        if prev_rt != rt_now {
+            if !rt_now
+                && let Some(r) = self.renderer.as_mut()
+                && !r.has_hardware_ray_tracing()
+                && r.has_ray_tracing_pack()
+            {
+                let _ = r.set_native_shader_pack(None);
+            }
+            self.native_shaders.invalidate();
+        }
         let s = &self.settings;
         if let Some(r) = self.renderer.as_mut() {
             r.gamma = s.gamma;

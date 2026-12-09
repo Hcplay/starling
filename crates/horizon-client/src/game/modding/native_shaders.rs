@@ -80,6 +80,11 @@ impl NativeShaders {
         self.looked = None;
     }
 
+    pub fn invalidate(&mut self) {
+        self.stamp = None;
+        self.looked = None;
+    }
+
     pub fn picking(name: &str) -> Self {
         Self {
             picked: name.to_owned(),

@@ -2903,6 +2903,10 @@ impl Renderer {
     pub fn ray_tracing(&self) -> bool {
         self.has_hardware_ray_tracing() || crate::graphics::ray_tracing_wanted()
     }
+    /// Whether the active native shader pack declares `[ray_tracing]`.
+    pub fn has_ray_tracing_pack(&self) -> bool {
+        self.native.as_ref().is_some_and(|n| n.ray_tracing)
+    }
     /// Uploads one generation of prepared geometry. A failed upload leaves the previous
     /// generation in place.
     pub fn install_prepared_models(
@@ -6382,17 +6386,17 @@ impl Renderer {
         let uploaded = section.is_some();
         self.after_mesh(key, &facts, section, fading);
         // Ray tracing's triangle soup (#470, experimental) or software 3D voxel grid.
-        if uploaded && self.rt_enabled() {
-            if self.has_hardware_ray_tracing() {
-                if !mesh.solid.is_empty() {
-                    let origin = rt::section_origin(key);
-                    self.rt
-                        .note_upload(key, rt::expand_section_positions(&mesh.solid, origin));
-                }
-            } else {
-                self.voxel_rt
-                    .note_upload(key, &mesh.solid, &mesh.translucent, &mesh.lights);
+        // Keep the lightweight CPU voxel cache warm on non-RT-query GPUs so toggling
+        // Ray Tracing ON mid-session works immediately on already-loaded chunks.
+        if self.has_hardware_ray_tracing() {
+            if uploaded && self.rt_enabled() && !mesh.solid.is_empty() {
+                let origin = rt::section_origin(key);
+                self.rt
+                    .note_upload(key, rt::expand_section_positions(&mesh.solid, origin));
             }
+        } else if uploaded || !mesh.lights.is_empty() {
+            self.voxel_rt
+                .note_upload(key, &mesh.solid, &mesh.translucent, &mesh.lights);
         }
     }
     /// Section `key`'s new mesh drawn from now on, its quads uploaded (`section`: none when it
@@ -7001,6 +7005,7 @@ impl Renderer {
         self.ray_clear();
         self.rt.clear();
         self.voxel_rt.clear();
+        self.voxel_rt.set_min_y(layout.min_y());
         self.lods.clear();
         self.lod_cutout.clear();
         self.lod_retiring.clear();
@@ -7877,6 +7882,7 @@ impl Renderer {
                     self.rt.ensure_tlas(&self.device),
                 ))
             } else {
+                self.voxel_rt.request_full_sync();
                 Some(native_post::RtResource::Voxel(
                     self.voxel_rt.ensure_view(&self.device),
                 ))

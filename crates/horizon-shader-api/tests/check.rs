@@ -617,3 +617,28 @@ fn starling_voxel_rt_pack_validates_in_voxel_rt_mode() {
     horizon_shader_api::check_with_rt(&pack, true)
         .unwrap_or_else(|e| panic!("voxel rt pack failed validation: {e:?}"));
 }
+
+#[test]
+fn voxel_rt_helpers_handle_zero_axis_and_solid_trace() {
+    let mut files = std::collections::BTreeMap::new();
+    files.insert(
+        MANIFEST.into(),
+        b"schema = 1\nid = \"vrt\"\nname = \"VRT\"\nversion = \"1\"\napi = \"0.1\"\n\
+          [material]\nfile = \"m.wgsl\"\n[ray_tracing]\n"
+            .to_vec(),
+    );
+    files.insert(
+        "m.wgsl".into(),
+        b"fn material(input: MaterialInput) -> Surface {\n\
+              let occ = rt_occluded(input.position, vec3<f32>(-1e-7, 1.0, 0.0), 0.02, 48.0);\n\
+              let solid = rt_trace_solid(input.position, vec3<f32>(0.0, 0.0, -1e-7), 0.02, 48.0);\n\
+              let vox = rt_trace_voxel(input.position, vec3<f32>(1.0, 0.0, 0.0), 0.02, 48.0);\n\
+              let c = mix(solid.color, vox.color, occ);\n\
+              return Surface(vec4<f32>(c, input.albedo.a));\n\
+          }\n"
+        .to_vec(),
+    );
+    let pack = Pack::from_files(files).expect("pack");
+    horizon_shader_api::check_with_rt(&pack, true)
+        .unwrap_or_else(|e| panic!("voxel rt helpers failed validation: {e:?}"));
+}

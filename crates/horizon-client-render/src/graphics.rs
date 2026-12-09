@@ -794,6 +794,9 @@ static RAY_TRACING_WANTED: std::sync::atomic::AtomicBool =
 pub fn ray_tracing_wanted() -> bool {
     RAY_TRACING_WANTED.load(std::sync::atomic::Ordering::Relaxed)
 }
+pub fn set_ray_tracing_wanted(on: bool) {
+    RAY_TRACING_WANTED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 
 static RAY_TRACING_OFFERED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);

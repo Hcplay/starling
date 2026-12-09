@@ -970,8 +970,13 @@ fn rt_sample_voxel(cell: vec3<i32>) -> vec4<f32> {
     return textureLoad(rt_voxel_grid, wrapped, 0);
 }
 
-fn rt_trace_voxel(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32) -> RtVoxelHit {
-    let rdir = normalize(dir);
+fn rt_trace_voxel_ex(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, ignore_water: bool) -> RtVoxelHit {
+    let dir_len = length(dir);
+    if (dir_len <= 1e-6) {
+        return RtVoxelHit(false, t_max, vec3<f32>(0.0), vec3<f32>(0.0), 0.0, false);
+    }
+    let rdir = dir / dir_len;
+    let center = vec3<i32>(floor(frame.camera_position));
     let world_pos = frame.camera_position + origin + rdir * t_min;
     var cell = vec3<i32>(floor(world_pos));
     let step_dir = vec3<i32>(
@@ -979,31 +984,48 @@ fn rt_trace_voxel(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32) -> 
         select(-1, 1, rdir.y >= 0.0),
         select(-1, 1, rdir.z >= 0.0)
     );
-    let inv_dir = vec3<f32>(
-        select(1e30, 1.0 / rdir.x, abs(rdir.x) > 1e-6),
-        select(1e30, 1.0 / rdir.y, abs(rdir.y) > 1e-6),
-        select(1e30, 1.0 / rdir.z, abs(rdir.z) > 1e-6)
+    let valid_x = abs(rdir.x) > 1e-6;
+    let valid_y = abs(rdir.y) > 1e-6;
+    let valid_z = abs(rdir.z) > 1e-6;
+    let t_delta = vec3<f32>(
+        select(1e30, abs(1.0 / rdir.x), valid_x),
+        select(1e30, abs(1.0 / rdir.y), valid_y),
+        select(1e30, abs(1.0 / rdir.z), valid_z)
     );
-    let t_delta = abs(inv_dir);
     let next_bound = vec3<f32>(cell) + vec3<f32>(
         select(0.0, 1.0, rdir.x >= 0.0),
         select(0.0, 1.0, rdir.y >= 0.0),
         select(0.0, 1.0, rdir.z >= 0.0)
     );
-    var t_max_axis = (next_bound - world_pos) * inv_dir;
+    var t_max_axis = max(vec3<f32>(
+        select(1e30, (next_bound.x - world_pos.x) / rdir.x, valid_x),
+        select(1e30, (next_bound.y - world_pos.y) / rdir.y, valid_y),
+        select(1e30, (next_bound.z - world_pos.z) / rdir.z, valid_z)
+    ), vec3<f32>(0.0));
     var t_curr: f32 = 0.0;
-    var hit_normal = vec3<f32>(0.0, 1.0, 0.0);
+    var hit_normal = -rdir;
 
-    for (var i: i32 = 0; i < 96; i = i + 1) {
-        let v = rt_sample_voxel(cell);
-        if (i > 0 && v.a > 0.003) {
-            let t_hit = t_min + t_curr;
-            if (t_hit <= t_max) {
-                let is_emissive = select(0.0, 1.0, v.a > 0.78 && v.a <= 0.98);
-                let is_water = v.a > 0.98;
-                return RtVoxelHit(true, t_hit, hit_normal, v.rgb, is_emissive, is_water);
-            }
+    for (var i: i32 = 0; i < 160; i = i + 1) {
+        let d = cell - center;
+        if ((d.x > 63 && step_dir.x > 0) || (d.x < -63 && step_dir.x < 0)
+            || (d.y > 31 && step_dir.y > 0) || (d.y < -31 && step_dir.y < 0)
+            || (d.z > 63 && step_dir.z > 0) || (d.z < -63 && step_dir.z < 0)) {
             break;
+        }
+        if (i > 0 && abs(d.x) <= 63 && abs(d.y) <= 31 && abs(d.z) <= 63) {
+            let wrapped = cell & vec3<i32>(127, 63, 127);
+            let v = textureLoad(rt_voxel_grid, wrapped, 0);
+            if (v.a > 0.003) {
+                let is_water = v.a > 0.98;
+                if (!ignore_water || !is_water) {
+                    let t_hit = t_min + t_curr;
+                    if (t_hit <= t_max) {
+                        let is_emissive = select(0.0, 1.0, v.a > 0.78 && v.a <= 0.98);
+                        return RtVoxelHit(true, t_hit, hit_normal, v.rgb, is_emissive, is_water);
+                    }
+                    break;
+                }
+            }
         }
         if (t_max_axis.x < t_max_axis.y) {
             if (t_max_axis.x < t_max_axis.z) {
@@ -1037,14 +1059,22 @@ fn rt_trace_voxel(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32) -> 
     return RtVoxelHit(false, t_max, vec3<f32>(0.0), vec3<f32>(0.0), 0.0, false);
 }
 
+fn rt_trace_voxel(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32) -> RtVoxelHit {
+    return rt_trace_voxel_ex(origin, dir, t_min, t_max, false);
+}
+
+fn rt_trace_solid(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32) -> RtVoxelHit {
+    return rt_trace_voxel_ex(origin, dir, t_min, t_max, true);
+}
+
 fn rt_trace(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32) -> RtHit {
-    let h = rt_trace_voxel(origin, dir, t_min, t_max);
+    let h = rt_trace_solid(origin, dir, t_min, t_max);
     return RtHit(h.hit, h.t, 0u, 0u, vec2<f32>(0.0));
 }
 
 fn rt_occluded(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32) -> f32 {
-    let h = rt_trace_voxel(origin, dir, t_min, t_max);
-    return select(0.0, 1.0, h.hit && !h.is_water);
+    let h = rt_trace_solid(origin, dir, t_min, t_max);
+    return select(0.0, 1.0, h.hit);
 }
 ";
 

@@ -599,7 +599,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         h(
                             H::RayTracing,
                             None,
-                            "Experimental: hardware ray tracing for shader packs that use it. Next start.",
+                            "Experimental: ray tracing (hardware or 3D voxel RT) for shader packs that use it.",
                         ),
                     ],
                 ),
@@ -1212,7 +1212,10 @@ impl H {
             H::ShadowCache => g.shadow_cache = !g.shadow_cache,
             H::GraphicsApi => g.api = step(GraphicsApi::choices(), g.api, back),
             H::TranslucentBatching => g.translucent_batching = !g.translucent_batching,
-            H::RayTracing => g.ray_tracing = !g.ray_tracing,
+            H::RayTracing => {
+                g.ray_tracing = !g.ray_tracing;
+                crate::graphics::set_ray_tracing_wanted(g.ray_tracing);
+            }
             H::HdrSmoothGradients => g.hdr_smooth_gradients = !g.hdr_smooth_gradients,
             H::Pacing => {
                 g.pacing = match g.pacing {

@@ -3,21 +3,25 @@
 //!
 //! Each voxel stores `[R, G, B, A]` where:
 //! - `A == 0`: air (empty)
-//! - `1..=200`: solid opaque block
+//! - `1..=200`: solid / translucent non-water block (stone, wood, leaves, glass, ice)
 //! - `201..=250`: emissive block (torches, lava, glowstone, sea lanterns)
-//! - `251..=255`: water / translucent block
+//! - `251..=255`: water (fluid)
 
 use std::collections::{HashMap, HashSet};
 
 use super::SectionKey;
-use crate::mesher::TerrainVertex;
+use crate::mesher::{OPAQUE_LAYER, TerrainVertex};
 
 pub const VOXEL_W: i32 = 128;
 pub const VOXEL_H: i32 = 64;
 pub const VOXEL_D: i32 = 128;
 const SECTION: i32 = 16;
 const SECTION_VOXELS: usize = (SECTION * SECTION * SECTION) as usize;
-const DROP_DISTANCE_SQ: f64 = 112.0 * 112.0;
+const LAYER_MASK: u16 = !OPAQUE_LAYER;
+
+const ALPHA_SOLID: u8 = 160;
+const ALPHA_EMISSIVE: u8 = 230;
+const ALPHA_WATER: u8 = 255;
 
 /// Computes the average RGB color for each sprite layer in the terrain atlas.
 pub fn compute_sprite_colors(sprite_pixels: &[u8], sprite_size: u32, layers: u32) -> Vec<[u8; 3]> {
@@ -78,8 +82,34 @@ fn mul_rgb(a: [u8; 3], b: [u8; 3]) -> [u8; 3] {
     ]
 }
 
+#[inline]
+fn fluid_face_dir(face: u8) -> glam::Vec3 {
+    match face {
+        0 => glam::Vec3::NEG_Y, // Down
+        1 => glam::Vec3::Y,     // Up
+        2 => glam::Vec3::NEG_Z, // North
+        3 => glam::Vec3::Z,     // South
+        4 => glam::Vec3::NEG_X, // West
+        _ => glam::Vec3::X,     // East (5)
+    }
+}
+
+#[inline]
+fn quad_geometry(quad: &[TerrainVertex]) -> Option<(glam::Vec3, glam::Vec3, f32)> {
+    let p0 = glam::Vec3::from_array(quad[0].pos);
+    let p1 = glam::Vec3::from_array(quad[1].pos);
+    let p2 = glam::Vec3::from_array(quad[2].pos);
+    let p3 = glam::Vec3::from_array(quad[3].pos);
+    let cross = (p1 - p0).cross(p2 - p0);
+    let area = cross.length();
+    if area < 1e-5 {
+        return None;
+    }
+    let mid = (p0 + p1 + p2 + p3) * 0.25;
+    Some((mid, cross / area, area))
+}
+
 /// Toroidal 3D voxel grid + per-section CPU cache for fast incremental GPU uploads.
-#[derive(Default)]
 pub struct VoxelRtWorld {
     sprite_colors: Vec<[u8; 3]>,
     sections: HashMap<SectionKey, Vec<u32>>,
@@ -87,12 +117,40 @@ pub struct VoxelRtWorld {
     texture: Option<wgpu::Texture>,
     view: Option<wgpu::TextureView>,
     last_center: Option<[i32; 3]>,
+    min_y: i32,
     needs_full_sync: bool,
+}
+
+impl Default for VoxelRtWorld {
+    fn default() -> Self {
+        Self {
+            sprite_colors: Vec::new(),
+            sections: HashMap::new(),
+            dirty: HashSet::new(),
+            texture: None,
+            view: None,
+            last_center: None,
+            min_y: crate::chunk::MIN_Y,
+            needs_full_sync: false,
+        }
+    }
 }
 
 impl VoxelRtWorld {
     pub fn set_sprite_colors(&mut self, colors: Vec<[u8; 3]>) {
         self.sprite_colors = colors;
+    }
+
+    pub fn set_min_y(&mut self, min_y: i32) {
+        if self.min_y != min_y {
+            self.min_y = min_y;
+            self.last_center = None;
+            self.needs_full_sync = true;
+        }
+    }
+
+    pub fn request_full_sync(&mut self) {
+        self.needs_full_sync = true;
     }
 
     pub fn ensure_view(&mut self, device: &wgpu::Device) -> &wgpu::TextureView {
@@ -131,31 +189,96 @@ impl VoxelRtWorld {
         }
         let mut grid = vec![0u32; SECTION_VOXELS];
         for quad in solid.chunks_exact(4) {
-            let cx = ((quad[0].pos[0] + quad[2].pos[0]) * 0.5).floor() as i32;
-            let cy = ((quad[0].pos[1] + quad[2].pos[1]) * 0.5).floor() as i32;
-            let cz = ((quad[0].pos[2] + quad[2].pos[2]) * 0.5).floor() as i32;
+            let Some((mid, normal, area)) = quad_geometry(quad) else {
+                continue;
+            };
+            let flags = (quad[0].color >> 24) as u8;
+            let high = flags >> 4;
+            let is_fluid = high >= 8 && (high & 7) < 6;
+            let hdr_code = 15u8.saturating_sub(flags & 0x0f);
+            let is_emissive = hdr_code > 0;
+            let is_opaque_layer = (quad[0].layer & OPAQUE_LAYER) != 0;
+
+            if is_fluid {
+                let face_dir = fluid_face_dir(high & 7);
+                if normal.dot(face_dir) < 0.0 {
+                    continue;
+                }
+            }
+
+            let max_axis = normal.abs().max_element();
+            // Skip diagonal cross-plants (grass, flowers, saplings) and tiny non-emissive
+            // cutout details so they do not turn into 1x1x1 solid shadow blockers.
+            if !is_emissive && (max_axis < 0.90 || (!is_opaque_layer && area < 0.20)) {
+                continue;
+            }
+
+            let sample_pos = if is_fluid {
+                let face_dir = fluid_face_dir(high & 7);
+                mid - face_dir * 0.05
+            } else if max_axis >= 0.90 {
+                mid - normal * 0.05
+            } else {
+                mid
+            };
+
+            let cx = sample_pos.x.floor() as i32;
+            let cy = sample_pos.y.floor() as i32;
+            let cz = sample_pos.z.floor() as i32;
             if !(0..SECTION).contains(&cx)
                 || !(0..SECTION).contains(&cy)
                 || !(0..SECTION).contains(&cz)
             {
                 continue;
             }
+            let idx = voxel_idx(cx as usize, cy as usize, cz as usize);
+            // Keep top/side colors (e.g. green grass top) instead of letting a dark bottom
+            // face overwrite an already-populated voxel.
+            if !is_emissive && normal.y < -0.5 && grid[idx] != 0 {
+                continue;
+            }
+
+            let layer = (quad[0].layer & LAYER_MASK) as usize;
             let base = self
                 .sprite_colors
-                .get(quad[0].layer as usize)
+                .get(layer)
                 .copied()
                 .unwrap_or([180, 180, 180]);
             let tint = unpack_tint(quad[0].color);
             let rgb = mul_rgb(base, tint);
-            let block_light = (quad[0].light >> 8) as u8;
-            let alpha = if block_light >= 192 { 230 } else { 160 };
-            grid[voxel_idx(cx as usize, cy as usize, cz as usize)] =
-                pack_rgba(rgb[0], rgb[1], rgb[2], alpha);
+            let alpha = if is_emissive {
+                ALPHA_EMISSIVE
+            } else {
+                ALPHA_SOLID
+            };
+            grid[idx] = pack_rgba(rgb[0], rgb[1], rgb[2], alpha);
         }
+
         for quad in translucent.chunks_exact(4) {
-            let cx = ((quad[0].pos[0] + quad[2].pos[0]) * 0.5).floor() as i32;
-            let cy = ((quad[0].pos[1] + quad[2].pos[1]) * 0.5).floor() as i32;
-            let cz = ((quad[0].pos[2] + quad[2].pos[2]) * 0.5).floor() as i32;
+            let Some((mid, normal, _area)) = quad_geometry(quad) else {
+                continue;
+            };
+            let flags = (quad[0].color >> 24) as u8;
+            let high = flags >> 4;
+            let is_fluid = high >= 8 && (high & 7) < 6;
+
+            let sample_pos = if is_fluid {
+                let face_dir = fluid_face_dir(high & 7);
+                // Fluid mesher emits duplicate backward-facing quads (e.g. water top underside);
+                // ignore them so water never spills into the air block above.
+                if normal.dot(face_dir) < 0.0 {
+                    continue;
+                }
+                mid - face_dir * 0.05
+            } else if normal.abs().max_element() >= 0.90 {
+                mid - normal * 0.05
+            } else {
+                mid
+            };
+
+            let cx = sample_pos.x.floor() as i32;
+            let cy = sample_pos.y.floor() as i32;
+            let cz = sample_pos.z.floor() as i32;
             if !(0..SECTION).contains(&cx)
                 || !(0..SECTION).contains(&cy)
                 || !(0..SECTION).contains(&cz)
@@ -164,33 +287,44 @@ impl VoxelRtWorld {
             }
             let idx = voxel_idx(cx as usize, cy as usize, cz as usize);
             if grid[idx] == 0 {
+                let layer = (quad[0].layer & LAYER_MASK) as usize;
                 let base = self
                     .sprite_colors
-                    .get(quad[0].layer as usize)
+                    .get(layer)
                     .copied()
-                    .unwrap_or([64, 128, 220]);
+                    .unwrap_or(if is_fluid {
+                        [64, 128, 220]
+                    } else {
+                        [180, 200, 220]
+                    });
                 let tint = unpack_tint(quad[0].color);
                 let rgb = mul_rgb(base, tint);
-                grid[idx] = pack_rgba(rgb[0], rgb[1], rgb[2], 255);
+                let alpha = if is_fluid { ALPHA_WATER } else { ALPHA_SOLID };
+                grid[idx] = pack_rgba(rgb[0], rgb[1], rgb[2], alpha);
             }
         }
+
         let ox = key.0 * SECTION;
-        let oy = key.1 * SECTION;
+        let oy = self.min_y + key.1 * SECTION;
         let oz = key.2 * SECTION;
         for (pos, _) in lights {
             let lx = pos[0] - ox;
             let ly = pos[1] - oy;
             let lz = pos[2] - oz;
-            if (0..SECTION).contains(&lx) && (0..SECTION).contains(&ly) && (0..SECTION).contains(&lz)
+            if (0..SECTION).contains(&lx)
+                && (0..SECTION).contains(&ly)
+                && (0..SECTION).contains(&lz)
             {
                 let idx = voxel_idx(lx as usize, ly as usize, lz as usize);
                 let cur = grid[idx].to_le_bytes();
                 let (r, g, b) = if cur[3] == 0 {
-                    (255, 200, 110)
+                    // Small light source (torch, candle, etc.) without full-block solid quads.
+                    (255, 195, 105)
                 } else {
-                    (cur[0].max(160), cur[1].max(130), cur[2].max(70))
+                    // Preserve real block color (glowstone, sea lantern, soul lantern, lava).
+                    (cur[0], cur[1], cur[2])
                 };
-                grid[idx] = pack_rgba(r, g, b, 230);
+                grid[idx] = pack_rgba(r, g, b, ALPHA_EMISSIVE);
             }
         }
         self.sections.insert(key, grid);
@@ -224,20 +358,6 @@ impl VoxelRtWorld {
 
     pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, camera: glam::DVec3) {
         self.ensure_view(device);
-        let dead: Vec<SectionKey> = self
-            .sections
-            .keys()
-            .filter(|k| {
-                let dx = (k.0 * SECTION + 8) as f64 - camera.x;
-                let dy = (k.1 * SECTION + 8) as f64 - camera.y;
-                let dz = (k.2 * SECTION + 8) as f64 - camera.z;
-                dx * dx + dy * dy + dz * dz > DROP_DISTANCE_SQ
-            })
-            .copied()
-            .collect();
-        for k in dead {
-            self.sections.remove(&k);
-        }
 
         let center = [
             camera.x.floor() as i32,
@@ -260,7 +380,7 @@ impl VoxelRtWorld {
             let max_w = [center[0] + 63, center[1] + 31, center[2] + 63];
             for (&key, grid) in &self.sections {
                 let sx0 = key.0 * SECTION;
-                let sy0 = key.1 * SECTION;
+                let sy0 = self.min_y + key.1 * SECTION;
                 let sz0 = key.2 * SECTION;
                 let x0 = sx0.max(min_w[0]);
                 let x1 = (sx0 + SECTION - 1).min(max_w[0]);
@@ -325,6 +445,7 @@ impl VoxelRtWorld {
                     queue,
                     tex,
                     &self.sections,
+                    self.min_y,
                     [x0, center[1] - 31, center[2] - 63],
                     [x1, center[1] + 31, center[2] + 63],
                 );
@@ -339,6 +460,7 @@ impl VoxelRtWorld {
                     queue,
                     tex,
                     &self.sections,
+                    self.min_y,
                     [center[0] - 63, y0, center[2] - 63],
                     [center[0] + 63, y1, center[2] + 63],
                 );
@@ -353,6 +475,7 @@ impl VoxelRtWorld {
                     queue,
                     tex,
                     &self.sections,
+                    self.min_y,
                     [center[0] - 63, center[1] - 31, z0],
                     [center[0] + 63, center[1] + 31, z1],
                 );
@@ -365,22 +488,44 @@ impl VoxelRtWorld {
             let max_w = [center[0] + 63, center[1] + 31, center[2] + 63];
             let dirty: Vec<SectionKey> = self.dirty.drain().collect();
             for key in dirty {
+                let sy0 = self.min_y + key.1 * SECTION;
                 let b0 = [
                     (key.0 * SECTION).max(min_w[0]),
-                    (key.1 * SECTION).max(min_w[1]),
+                    sy0.max(min_w[1]),
                     (key.2 * SECTION).max(min_w[2]),
                 ];
                 let b1 = [
                     (key.0 * SECTION + SECTION - 1).min(max_w[0]),
-                    (key.1 * SECTION + SECTION - 1).min(max_w[1]),
+                    (sy0 + SECTION - 1).min(max_w[1]),
                     (key.2 * SECTION + SECTION - 1).min(max_w[2]),
                 ];
                 if b0[0] <= b1[0] && b0[1] <= b1[1] && b0[2] <= b1[2] {
-                    upload_world_box(queue, tex, &self.sections, b0, b1);
+                    upload_world_box(queue, tex, &self.sections, self.min_y, b0, b1);
                 }
             }
         }
     }
+}
+
+/// Samples a world coordinate `(wx, wy, wz)` from the section cache given `min_y`.
+#[cfg(test)]
+fn sample_sections(
+    sections: &HashMap<SectionKey, Vec<u32>>,
+    min_y: i32,
+    wx: i32,
+    wy: i32,
+    wz: i32,
+) -> u32 {
+    let sx = wx.div_euclid(SECTION);
+    let sy = (wy - min_y).div_euclid(SECTION);
+    let sz = wz.div_euclid(SECTION);
+    let Some(grid) = sections.get(&(sx, sy, sz)) else {
+        return 0;
+    };
+    let lx = (wx - sx * SECTION) as usize;
+    let ly = (wy - (min_y + sy * SECTION)) as usize;
+    let lz = (wz - sz * SECTION) as usize;
+    grid[voxel_idx(lx, ly, lz)]
 }
 
 /// Uploads an axis-aligned world-space box `[w0, w1]` into the toroidal 3D texture,
@@ -389,6 +534,7 @@ fn upload_world_box(
     queue: &wgpu::Queue,
     tex: &wgpu::Texture,
     sections: &HashMap<SectionKey, Vec<u32>>,
+    min_y: i32,
     w0: [i32; 3],
     w1: [i32; 3],
 ) {
@@ -404,8 +550,8 @@ fn upload_world_box(
                 let d = (wz1 - wz0 + 1) as u32;
                 let mut buf = vec![0u32; (w * h * d) as usize];
                 for wy in wy0..=wy1 {
-                    let sy = wy.div_euclid(SECTION);
-                    let ly = (wy - sy * SECTION) as usize;
+                    let sy = (wy - min_y).div_euclid(SECTION);
+                    let ly = (wy - (min_y + sy * SECTION)) as usize;
                     let dy = (wy - wy0) as u32;
                     for wz in wz0..=wz1 {
                         let sz = wz.div_euclid(SECTION);
@@ -466,4 +612,117 @@ fn split_wrap_spans(a: i32, b: i32, period: i32) -> Vec<(i32, i32, i32)> {
         cur = end + 1;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesher::{BRIGHT, WHOLE, emitting, fluid_face};
+
+    fn make_quad(
+        positions: [[f32; 3]; 4],
+        layer: u16,
+        color: u32,
+        light: u16,
+    ) -> [TerrainVertex; 4] {
+        positions.map(|p| TerrainVertex::new(p, [0.0, 0.0], layer, color, light))
+    }
+
+    #[test]
+    fn opaque_layer_mask_preserves_sprite_color_and_positive_faces_stay_inside_block() {
+        let mut world = VoxelRtWorld::default();
+        world.set_sprite_colors(vec![[100, 200, 50]]);
+        // +Y top face of block (2, 15, 3) at y = 16.0 (section boundary), CCW winding looking down (+Y normal)
+        let top_face = make_quad(
+            [
+                [2.0, 16.0, 3.0],
+                [2.0, 16.0, 4.0],
+                [3.0, 16.0, 4.0],
+                [3.0, 16.0, 3.0],
+            ],
+            0 | OPAQUE_LAYER,
+            0xFFFF_FFFF,
+            0xF000, // high block light near a torch must NOT mark stone as emissive
+        );
+        // +X east face of block (15, 4, 5) at x = 16.0, CCW (+X normal)
+        let east_face = make_quad(
+            [
+                [16.0, 4.0, 5.0],
+                [16.0, 5.0, 5.0],
+                [16.0, 5.0, 6.0],
+                [16.0, 4.0, 6.0],
+            ],
+            0 | OPAQUE_LAYER,
+            0xFFFF_FFFF,
+            0xF000,
+        );
+        let mut solid = Vec::new();
+        solid.extend_from_slice(&top_face);
+        solid.extend_from_slice(&east_face);
+        world.note_upload((0, 8, 0), &solid, &[], &[]);
+
+        // Key (0, 8, 0) with min_y = -64 covers world Y = 64..79.
+        let v_top = sample_sections(&world.sections, -64, 2, 64 + 15, 3);
+        assert_eq!(v_top.to_le_bytes(), [100, 200, 50, ALPHA_SOLID]);
+        // Air above block (2, 79, 3) must remain empty.
+        assert_eq!(sample_sections(&world.sections, -64, 2, 64 + 16, 3), 0);
+
+        let v_east = sample_sections(&world.sections, -64, 15, 64 + 4, 5);
+        assert_eq!(v_east.to_le_bytes(), [100, 200, 50, ALPHA_SOLID]);
+        assert_eq!(sample_sections(&world.sections, -64, 16, 64 + 4, 5), 0);
+    }
+
+    #[test]
+    fn water_top_and_back_face_do_not_spill_into_air_above() {
+        let mut world = VoxelRtWorld::default();
+        world.set_sprite_colors(vec![[40, 120, 240]]);
+        let color = fluid_face(0xFFFF_FFFF, 1); // Direction::Up = 1
+        // Forward top face (+Y) at y = 1.0 (full water block at y = 0)
+        let fwd = make_quad(
+            [
+                [4.0, 1.0, 4.0],
+                [4.0, 1.0, 5.0],
+                [5.0, 1.0, 5.0],
+                [5.0, 1.0, 4.0],
+            ],
+            0,
+            color,
+            0x00F0,
+        );
+        // Backward top face (reversed winding, -Y normal) emitted by fluid.rs:374
+        let back = [fwd[0], fwd[3], fwd[2], fwd[1]];
+        let mut translucent = Vec::new();
+        translucent.extend_from_slice(&fwd);
+        translucent.extend_from_slice(&back);
+
+        world.note_upload((0, 8, 0), &[], &translucent, &[]);
+        let v = sample_sections(&world.sections, -64, 4, 64, 4);
+        assert_eq!(v.to_le_bytes(), [40, 120, 240, ALPHA_WATER]);
+        // Must NOT spill into y = 65!
+        assert_eq!(sample_sections(&world.sections, -64, 4, 65, 4), 0);
+    }
+
+    #[test]
+    fn lights_and_emitting_blocks_map_with_min_y_and_keep_color() {
+        let mut world = VoxelRtWorld::default();
+        world.set_sprite_colors(vec![[60, 220, 210]]); // sea lantern
+        let emissive_color = emitting(0xFFFF_FFFF, BRIGHT | WHOLE);
+        let top = make_quad(
+            [
+                [1.0, 3.0, 1.0],
+                [1.0, 3.0, 2.0],
+                [2.0, 3.0, 2.0],
+                [2.0, 3.0, 1.0],
+            ],
+            0 | OPAQUE_LAYER,
+            emissive_color,
+            0xF0F0,
+        );
+        // Sea lantern at (1, 66, 1) and torch (no solid full quad) at (5, 67, 5)
+        world.note_upload((0, 8, 0), &top, &[], &[([1, 66, 1], 10), ([5, 67, 5], 11)]);
+        let lantern = sample_sections(&world.sections, -64, 1, 66, 1);
+        assert_eq!(lantern.to_le_bytes(), [60, 220, 210, ALPHA_EMISSIVE]);
+        let torch = sample_sections(&world.sections, -64, 5, 67, 5);
+        assert_eq!(torch.to_le_bytes(), [255, 195, 105, ALPHA_EMISSIVE]);
+    }
 }
